@@ -1,5 +1,9 @@
 # NEventStore.Persistence.Sql
 
+## Unreleased
+
+- Add an opt-in SQL Server and Azure SQL mitigation for legacy checkpoint polls under `READ_COMMITTED_SNAPSHOT`. Choose `WithDialect(new MsSqlDialect(useReadCommittedLockForCheckpointReads: true))` to request locking for the global and bucket-scoped open-ended checkpoint reads. Polls can wait for an uncommitted insert; this does not guarantee checkpoint publication order. Default behavior, other reads, and the schema are unchanged. [#31](https://github.com/NEventStore/NEventStore.Persistence.SQL/issues/31)
+
 ## 10.2.0
 
 - Added explicit support for net8.0,net9.0,net10.0
