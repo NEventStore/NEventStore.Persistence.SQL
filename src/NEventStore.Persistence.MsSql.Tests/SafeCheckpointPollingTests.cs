@@ -1,8 +1,11 @@
 #if NUNIT
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Transactions;
 using Microsoft.Data.SqlClient;
 using NEventStore.Persistence.AcceptanceTests;
 using NEventStore.Persistence.Sql;
+using NEventStore.PollingClient;
 using NEventStore.Persistence.Sql.SqlDialects;
 using NEventStore.Serialization.Binary;
 using NUnit.Framework;
@@ -18,7 +21,7 @@ public class SafeCheckpointPollingTests
 
 	[TestCase(false)]
 	[TestCase(true)]
-	public async Task Fresh_reader_does_not_skip_a_lower_commit_held_by_an_ambient_writer(bool useAsync)
+	public async Task Legacy_polling_can_miss_a_lower_commit_held_by_an_ambient_writer(bool useAsync)
 	{
 		await WithDatabase(true, async settings =>
 		{
@@ -33,23 +36,7 @@ public class SafeCheckpointPollingTests
 				ready.TrySetCanceled();
 				release.TrySetCanceled();
 			});
-			var delayed = Task.Run(async () =>
-			{
-				using var scope = new TransactionScope(TransactionScopeOption.RequiresNew,
-					new TransactionOptions { IsolationLevel = IsolationLevel.ReadCommitted },
-					TransactionScopeAsyncFlowOption.Enabled);
-				using var writer = Open(settings, new MsSqlDialect(), TransactionScopeOption.Required);
-				try
-				{
-					ready.TrySetResult(await Write(writer, "lower", useAsync));
-					if (await release.Task) scope.Complete();
-				}
-				catch (Exception error)
-				{
-					ready.TrySetException(error);
-					throw;
-				}
-			});
+			var delayed = HoldLowerWrite(settings, new MsSqlDialect(), useAsync, ready, release);
 			long lower;
 			long higher;
 			long[] first;
@@ -68,14 +55,210 @@ public class SafeCheckpointPollingTests
 
 			using var restarted = Open(settings, new MsSqlDialect());
 			var remaining = await ReadLegacy(restarted, first.Last(), useAsync);
-			Assert.That(first.Concat(remaining), Is.EqualTo(new[] { lower, higher }),
-				"a successful lower commit must not become unreachable after saving a checkpoint");
+			Assert.That(remaining, Is.Empty, "the fresh legacy poll cannot recover the skipped commit");
+			Assert.That(await ReadLegacy(restarted, seed, useAsync), Is.EqualTo(new[] { lower, higher }),
+				"replaying from before the gap proves that the lower commit did commit");
 		});
 	}
 
-	private static async Task<long> Write(IPersistStreams engine, string streamId, bool useAsync)
+	[TestCase(true, false, false, true)]
+	[TestCase(true, true, true, true)]
+	[TestCase(true, false, true, false)]
+	[TestCase(true, true, false, false)]
+	[TestCase(false, false, true, true)]
+	[TestCase(false, true, false, true)]
+	[TestCase(false, false, false, false)]
+	[TestCase(false, true, true, false)]
+	public async Task Safe_polling_resumes_without_missing_commits_or_stalling_at_rollback_gaps(
+		bool rcsi, bool useAsync, bool scoped, bool commitLower)
 	{
-		var attempt = streamId.BuildAttempt(CommitTime, Bucket);
+		await WithDatabase(rcsi, async settings =>
+		{
+			var dialect = new MsSqlDialect(useReadCommittedLockForCommitReads: false, enableSafeCheckpointPolling: true);
+			using var reader = Open(settings, dialect);
+			reader.Initialize();
+			var seed = await Write(reader, "seed", useAsync);
+			var ready = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+			var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+			using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+			using var cancel = timeout.Token.Register(() =>
+			{
+				ready.TrySetCanceled();
+				release.TrySetCanceled();
+			});
+			var delayed = HoldLowerWrite(settings, dialect, useAsync, ready, release);
+			Task<long>? competing = null;
+			long lower;
+			string? bucket = scoped ? Bucket : null;
+			try
+			{
+				lower = await ready.Task;
+				competing = Task.Run(async () =>
+				{
+					using var writer = Open(settings, dialect);
+					return await Write(writer, "higher", useAsync, scoped ? Bucket : "other-bucket");
+				});
+				await AssertWriterIsWaiting(settings, timeout.Token);
+
+				if (rcsi)
+				{
+					var safe = (ISafeCheckpointPolling)reader;
+					var empty = new List<long>();
+					if (useAsync) await safe.ReadForPollingAsync(seed, bucket, Collect(empty), timeout.Token);
+					else empty.AddRange(safe.ReadForPolling(seed, bucket).Select(c => c.CheckpointToken));
+					Assert.That(empty, Is.Empty, "the in-flight lower commit and its waiting successor are not visible");
+				}
+			}
+			finally
+			{
+				release.TrySetResult(commitLower);
+				await delayed;
+				if (competing != null) await competing;
+			}
+
+			var higher = await competing!;
+			Assert.That(higher, Is.GreaterThan(lower));
+			var first = await PollOne(reader, seed, bucket, useAsync);
+			Assert.That(first, Is.EqualTo(commitLower ? lower : higher));
+			using var restarted = Open(settings, dialect);
+			if (commitLower)
+				Assert.That(await PollOne(restarted, first, bucket, useAsync), Is.EqualTo(higher));
+			else
+				Assert.That(((ISafeCheckpointPolling)restarted).ReadForPolling(first, bucket), Is.Empty);
+		});
+	}
+
+	[Test]
+	public async Task A_new_append_does_not_move_the_window_while_the_reader_is_paging()
+	{
+		await WithDatabase(true, async settings =>
+		{
+			var dialect = new MsSqlDialect(false, true);
+			using var reader = Open(settings, dialect);
+			reader.Initialize();
+			var first = await Write(reader, "first", false);
+			var second = await Write(reader, "second", false);
+			var safe = (ISafeCheckpointPolling)reader;
+			using var pages = safe.ReadForPolling(0, Bucket).GetEnumerator();
+			Assert.That(pages.MoveNext(), Is.True);
+			Assert.That(pages.Current.CheckpointToken, Is.EqualTo(first));
+
+			using var writer = Open(settings, dialect);
+			writer.DeleteStream(Bucket, "first");
+			var newer = await Write(writer, "newer", false);
+
+			Assert.That(pages.MoveNext(), Is.True);
+			Assert.That(pages.Current.CheckpointToken, Is.EqualTo(second));
+			Assert.That(pages.MoveNext(), Is.False, "new appends cannot extend the current poll");
+			Assert.That(safe.ReadForPolling(second, Bucket).Select(c => c.CheckpointToken),
+				Is.EqualTo(new[] { newer }));
+		});
+	}
+
+	[Test]
+	public void Safe_mode_rejects_disabled_or_unqualified_dialects_and_ambient_reads()
+	{
+		using var legacy = Open("Server=unused", new MsSqlDialect());
+		using var derived = Open("Server=unused", new DerivedDialect());
+		var legacyReader = (ISafeCheckpointPolling)legacy;
+		Assert.That(legacyReader.SupportsSafeCheckpointPolling, Is.False);
+		Assert.That(((ISafeCheckpointPolling)derived).SupportsSafeCheckpointPolling, Is.False);
+		Assert.Throws<NotSupportedException>(() => legacyReader.ReadForPolling(0, null));
+
+		using var engine = Open("Server=unused", new MsSqlDialect(false, true));
+		var reader = (ISafeCheckpointPolling)engine;
+		Assert.That(reader.SupportsSafeCheckpointPolling, Is.True);
+		var deferred = reader.ReadForPolling(0, null);
+		using var ambient = new TransactionScope();
+		Assert.Throws<InvalidOperationException>(() => reader.ReadForPolling(0, null));
+		Assert.Throws<InvalidOperationException>(() => deferred.ToArray());
+		Assert.Throws<InvalidOperationException>(() => reader.ReadForPollingAsync(0, null, Collect([])));
+	}
+
+	private sealed class DerivedDialect() : MsSqlDialect(false, true);
+
+	private static Task HoldLowerWrite(string settings, MsSqlDialect dialect, bool useAsync,
+		TaskCompletionSource<long> ready, TaskCompletionSource<bool> release) => Task.Run(async () =>
+	{
+		using var scope = new TransactionScope(TransactionScopeOption.RequiresNew,
+			new TransactionOptions { IsolationLevel = IsolationLevel.ReadCommitted },
+			TransactionScopeAsyncFlowOption.Enabled);
+		using var writer = Open(settings, dialect, TransactionScopeOption.Required);
+		try
+		{
+			ready.TrySetResult(await Write(writer, "lower", useAsync));
+			if (await release.Task) scope.Complete();
+		}
+		catch (Exception error)
+		{
+			ready.TrySetException(error);
+			throw;
+		}
+	});
+
+	private static async Task AssertWriterIsWaiting(string settings, CancellationToken cancellationToken)
+	{
+		using var probe = new SqlConnection(settings);
+		await probe.OpenAsync(cancellationToken);
+		using var command = probe.CreateCommand();
+		command.CommandText = """
+			SELECT COUNT(*) FROM sys.dm_tran_locks
+			WHERE resource_type = 'APPLICATION' AND resource_database_id = DB_ID()
+			  AND request_mode = 'X' AND request_status = 'WAIT';
+			""";
+		var clock = Stopwatch.StartNew();
+		while (clock.Elapsed < TimeSpan.FromSeconds(10))
+		{
+			if ((int)(await command.ExecuteScalarAsync(cancellationToken))! > 0) return;
+			await Task.Delay(25, cancellationToken);
+		}
+		Assert.Fail("the second writer must wait for the application's transaction-owned checkpoint lock");
+	}
+
+	private static async Task<long> PollOne(IPersistStreams engine, long after, string? bucket, bool useAsync)
+	{
+		var store = new OptimisticEventStore(engine, [new PassThroughHook()], []);
+		var received = new ConcurrentQueue<long>();
+		using var completed = new ManualResetEventSlim();
+		if (useAsync)
+		{
+			var observer = new LambdaAsyncObserver<ICommit>((commit, _) =>
+			{
+				received.Enqueue(commit.CheckpointToken);
+				return Task.FromResult(false);
+			}, onCompletedAsync: _ =>
+			{
+				completed.Set();
+				return Task.CompletedTask;
+			});
+			using var client = new AsyncPollingClient(store.Advanced, observer);
+			if (bucket == null) client.Start(after, requireSafePolling: true);
+			else client.Start(bucket, after, requireSafePolling: true);
+			bool gotCommit = completed.Wait(TimeSpan.FromSeconds(5));
+			await client.StopAsync();
+			Assert.That(gotCommit, Is.True);
+		}
+		else
+		{
+			using var client = new PollingClient2(store.Advanced, commit =>
+			{
+				received.Enqueue(commit.CheckpointToken);
+				completed.Set();
+				return PollingClient2.HandlingResult.Stop;
+			}, waitInterval: 10000);
+			if (bucket == null) client.StartFrom(after, requireSafePolling: true);
+			else client.StartFromBucket(bucket, after, requireSafePolling: true);
+			client.PollNow();
+			Assert.That(completed.Wait(TimeSpan.FromSeconds(5)), Is.True);
+		}
+		return received.Single();
+	}
+
+	private sealed class PassThroughHook : PipelineHookBase;
+
+	private static async Task<long> Write(IPersistStreams engine, string streamId, bool useAsync, string bucket = Bucket)
+	{
+		var attempt = streamId.BuildAttempt(CommitTime, bucket);
 		var commit = useAsync ? await engine.CommitAsync(attempt, CancellationToken.None) : engine.Commit(attempt);
 		return commit!.CheckpointToken;
 	}

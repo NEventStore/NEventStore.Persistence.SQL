@@ -13,6 +13,18 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		private const int UniqueIndexViolation = 2601;
 		private const int UniqueKeyViolation = 2627;
 		private readonly bool _useReadCommittedLockForCommitReads;
+		private readonly string? _safePersistCommit;
+
+		// The lock is scoped to the current database, not to the bucket or the connection.
+		private const string AcquireCheckpointWriterLock = """
+			DECLARE @checkpointLockResult int;
+			EXEC @checkpointLockResult = sys.sp_getapplock
+			    @Resource = N'NEventStore:Commits:CheckpointWriter',
+			    @LockMode = N'Exclusive', @LockOwner = N'Transaction',
+			    @DbPrincipal = N'public';
+			IF @checkpointLockResult < 0
+			    THROW 51072, 'Could not acquire the NEventStore checkpoint writer lock.', 1;
+			""";
 
 		/// <summary>Initializes the dialect with unchanged database read semantics.</summary>
 		public MsSqlDialect() : this(false)
@@ -29,9 +41,29 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		/// a mitigation for legacy polling, not a guarantee of checkpoint publication order.
 		/// </remarks>
 		public MsSqlDialect(bool useReadCommittedLockForCommitReads)
+			: this(useReadCommittedLockForCommitReads, enableSafeCheckpointPolling: false)
+		{
+		}
+
+		/// <summary>Initializes the dialect with optional locking reads and ordered commit publication.</summary>
+		/// <param name="useReadCommittedLockForCommitReads">Whether to request the legacy locking-read mitigation.</param>
+		/// <param name="enableSafeCheckpointPolling">Whether to serialize checkpoint allocation through commit or rollback.</param>
+		/// <remarks>
+		/// Every writer targeting the same commits table must use the safe-polling configuration.
+		/// This is independent of the legacy locking-read mitigation.
+		/// </remarks>
+		public MsSqlDialect(bool useReadCommittedLockForCommitReads, bool enableSafeCheckpointPolling)
 		{
 			_useReadCommittedLockForCommitReads = useReadCommittedLockForCommitReads;
+			if (enableSafeCheckpointPolling)
+			{
+				// Batch the gate and insert on the existing transaction: no extra network round trip.
+				_safePersistCommit = AcquireCheckpointWriterLock + "\n" + MsSqlStatements.PersistCommits;
+			}
 		}
+
+		/// <summary>Gets whether this built-in dialect uses the qualified writer protocol.</summary>
+		internal bool SupportsSafeCheckpointPolling => _safePersistCommit != null && GetType() == typeof(MsSqlDialect);
 
 		/// <inheritdoc/>
 		public override string InitializeStorage
@@ -61,7 +93,7 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		/// <inheritdoc/>
 		public override string PersistCommit
 		{
-			get { return MsSqlStatements.PersistCommits; }
+			get { return _safePersistCommit ?? MsSqlStatements.PersistCommits; }
 		}
 		/// <inheritdoc/>
 		public override string GetCommitsFromCheckpoint
