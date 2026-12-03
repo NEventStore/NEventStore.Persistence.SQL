@@ -12,25 +12,25 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 	{
 		private const int UniqueIndexViolation = 2601;
 		private const int UniqueKeyViolation = 2627;
-		private readonly bool _useReadCommittedLockForCheckpointReads;
+		private readonly bool _useReadCommittedLockForCommitReads;
 
 		/// <summary>Initializes the dialect with unchanged database read semantics.</summary>
 		public MsSqlDialect() : this(false)
 		{
 		}
 
-		/// <summary>Initializes the dialect with optional locking for legacy checkpoint reads.</summary>
-		/// <param name="useReadCommittedLockForCheckpointReads">
-		/// <see langword="true"/> to request lock-based READ COMMITTED for open-ended checkpoint reads;
+		/// <summary>Initializes the dialect with optional locking for commit reads.</summary>
+		/// <param name="useReadCommittedLockForCommitReads">
+		/// <see langword="true"/> to request lock-based READ COMMITTED for checkpoint, date-range, and stream-revision commit reads;
 		/// otherwise, <see langword="false"/> to preserve the database's read behavior.
 		/// </param>
 		/// <remarks>
 		/// Locking reads may wait on an uncommitted insert under READ_COMMITTED_SNAPSHOT. This is
 		/// a mitigation for legacy polling, not a guarantee of checkpoint publication order.
 		/// </remarks>
-		public MsSqlDialect(bool useReadCommittedLockForCheckpointReads)
+		public MsSqlDialect(bool useReadCommittedLockForCommitReads)
 		{
-			_useReadCommittedLockForCheckpointReads = useReadCommittedLockForCheckpointReads;
+			_useReadCommittedLockForCommitReads = useReadCommittedLockForCommitReads;
 		}
 
 		/// <inheritdoc/>
@@ -46,17 +46,17 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		/// <inheritdoc/>
 		public override string GetCommitsFromStartingRevision
 		{
-			get { return NaturalPaging(base.GetCommitsFromStartingRevision); }
+			get { return NaturalPaging(AddReadCommittedLockToFromCommits(base.GetCommitsFromStartingRevision)); }
 		}
 		/// <inheritdoc/>
 		public override string GetCommitsFromInstant
 		{
-			get { return CommonTableExpressionPaging(base.GetCommitsFromInstant); }
+			get { return CommonTableExpressionPaging(AddReadCommittedLockToFromCommits(base.GetCommitsFromInstant)); }
 		}
 		/// <inheritdoc/>
 		public override string GetCommitsFromToInstant
 		{
-			get { return CommonTableExpressionPaging(base.GetCommitsFromToInstant); }
+			get { return CommonTableExpressionPaging(AddReadCommittedLockToFromCommits(base.GetCommitsFromToInstant)); }
 		}
 		/// <inheritdoc/>
 		public override string PersistCommit
@@ -66,22 +66,22 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		/// <inheritdoc/>
 		public override string GetCommitsFromCheckpoint
 		{
-			get { return LegacyCheckpointPaging(base.GetCommitsFromCheckpoint); }
+			get { return CommonTableExpressionPaging(AddReadCommittedLockToFromCommits(base.GetCommitsFromCheckpoint)); }
 		}
 		/// <inheritdoc/>
 		public override string GetCommitsFromToCheckpoint
 		{
-			get { return CommonTableExpressionPaging(base.GetCommitsFromToCheckpoint); }
+			get { return CommonTableExpressionPaging(AddReadCommittedLockToFromCommits(base.GetCommitsFromToCheckpoint)); }
 		}
 		/// <inheritdoc/>
 		public override string GetCommitsFromBucketAndCheckpoint
 		{
-			get { return LegacyCheckpointPaging(base.GetCommitsFromBucketAndCheckpoint); }
+			get { return CommonTableExpressionPaging(AddReadCommittedLockToFromCommits(base.GetCommitsFromBucketAndCheckpoint)); }
 		}
 		/// <inheritdoc/>
 		public override string GetCommitsFromToBucketAndCheckpoint
 		{
-			get { return CommonTableExpressionPaging(base.GetCommitsFromToBucketAndCheckpoint); }
+			get { return CommonTableExpressionPaging(AddReadCommittedLockToFromCommits(base.GetCommitsFromToBucketAndCheckpoint)); }
 		}
 		/// <inheritdoc/>
 		public override string GetStreamsRequiringSnapshots
@@ -89,16 +89,15 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 			get { return NaturalPaging(base.GetStreamsRequiringSnapshots); }
 		}
 
-		/// <summary>Builds the paged query used to resume a legacy poll from a checkpoint.</summary>
-		/// <param name="query">The open-ended global or bucket-scoped checkpoint query.</param>
-		/// <returns>The SQL Server query with the configured read semantics.</returns>
-		private string LegacyCheckpointPaging(string query)
+		/// <summary>Applies the optional READCOMMITTEDLOCK hint to a public commit-read query.</summary>
+		/// <param name="query">A SQL Server query that returns commits to the caller.</param>
+		/// <returns>The query with the configured read semantics.</returns>
+		private string AddReadCommittedLockToFromCommits(string query)
 		{
-			// Only these queries advance a legacy poller. Do not make unrelated reads wait on writes.
-			if (_useReadCommittedLockForCheckpointReads)
-				query = query.Replace("FROM Commits", "FROM Commits WITH (READCOMMITTEDLOCK)");
-
-			return CommonTableExpressionPaging(query);
+			// Custom consumers can use any commit-read API. Leave writes and snapshot queries alone.
+			return _useReadCommittedLockForCommitReads
+				? query.Replace("FROM Commits", "FROM Commits WITH (READCOMMITTEDLOCK)")
+				: query;
 		}
 
 		private static string NaturalPaging(string query)
