@@ -21,29 +21,33 @@ positions if legacy polling may already have missed commits.
 
 ## How it works
 
-The writer takes an exclusive, transaction-owned application lock **before**
-SQL Server assigns the checkpoint. The lock is scoped to the current database
-and covers all buckets in its stock event store. It is released by the actual
-commit or rollback, including at the end of an enlisted outer transaction.
-Lock acquisition and insert are in one batch. If acquisition fails, the batch
-does not insert.
+Writers take a **shared**, transaction-owned lock before SQL Server generates
+the checkpoint. The lock covers all buckets in the database, and stays held
+until the actual commit or rollback, including an enlisted outer transaction.
+Shared locks let writers commit independently, so a higher checkpoint can
+become visible first. Lock registration and insert share an existing batch and
+transaction; a failed registration aborts the insert.
 
-The safe reader captures a committed upper bound and uses ordered keyset
-paging through that bound. The reader does not take the application lock.
-Permanent gaps from rollbacks or deletions are allowed. The legacy
-`READCOMMITTEDLOCK` option from #31 is not needed for this protocol and still
-controls the legacy query hint independently. Under row-versioned
-READ COMMITTED (RCSI), the reader can return the previously committed window
-while a writer is in flight. Under lock-based READ COMMITTED, a reader can wait
-for data locks when finding the ceiling or reading a page.
+A safe poll takes the **exclusive** lock on the same resource to establish its
+checkpoint boundary. It waits until participating in-flight writers finish
+and prevents new allocations while it reads the committed maximum. It then
+releases the fence **before** opening any page or invoking a handler. After
+release, new writes can proceed, and the poll uses #63's ordered keyset
+reads through that fixed ceiling. A rollback leaves a legal gap, not a reason
+to retry or delay after the fence is released.
+
+This works with both READ COMMITTED modes. The fence is necessary even with
+RCSI: a normal versioned query would still see the higher commit first. The
+legacy locking-read option from #31 is not needed for this protocol.
 
 ## Rollout and limits
 
 - Stop new appends and drain in-flight transactions while switching every
-  writer to the new protocol. A legacy writer, bulk load, or direct insert
-  that bypasses it can invalidate the guarantee. The reader cannot check other
-  processes' configuration. Keep all reads on the same primary database as the
-  writers and use normal durable commits.
+  writer and safe reader on this store to the new protocol. A legacy writer,
+  bulk load, or direct insert that bypasses it can invalidate the guarantee.
+  A reader from the earlier exclusive-writer draft is also incompatible with
+  shared writers. Keep all reads on the same primary database as the writers
+  and use normal durable commits.
 - Start safe reads and enumerate synchronous results outside ambient
   transactions. The provider rejects an ambient reader rather than exposing
   its own uncommitted writes. Ambient *writers* continue to use normal
@@ -57,38 +61,49 @@ for data locks when finding the ceiling or reading a page.
 
 ## Performance trade-off
 
-Safe polling adds one indexed ceiling lookup per poll and serializes writers
-across the database. The application-lock call is in the existing append
-batch, not a separate network round trip. The main cost is **time between
-acquiring the lock and committing**. A long outer transaction, including any
-synchronous projection work, can queue unrelated writers on other streams or
-buckets. Legacy reads and default writes do not acquire this gate. A lock
-wait or command timeout is a failed append, not permission to insert or to
-skip a checkpoint.
+The gate no longer serializes writers with one another. It does shift waiting
+to polls: a long ambient transaction can delay the next safe window, and a
+queued poll fence can delay incoming writers until earlier transactions
+drain. This effect grows with polling frequency and transaction duration. Neither page streaming
+nor projections run while the poll fence is held. There is one extra batch
+per poll to capture the ceiling, not one per page. A failed gate does not
+permit an append or provide a resume position.
 
-Measure qualified application workloads against the same schema and settings
-with safe mode on and off: commits/second, p95/p99 end-to-end append time,
-and reader polling lag. Include short provider-local transactions, concurrent
-ambient writers, and real projection work held inside the outer transaction.
-The insert-only application lock from the #72 discussion remains an alternative
-to prove separately, not part of this guarantee.
+### Transactions and the MongoDB comparison
 
-### Initial contention measurement
+There is no new SQL transaction on either path. The dialect uses the
+existing append transaction (including ambient enlistment) and the existing
+independent read transaction. Without any transaction-owned coordination,
+releasing a session lock as the insert ends is only equivalent when that
+statement itself commits. It is not equivalent for an ambient writer whose
+transaction can stay open after the statement returns.
 
-A local SQL Server 2022 Developer / .NET 10 loopback run used warmed pooled
-connections, distinct streams and buckets, one append per ambient transaction,
-and three alternating-order trials per configuration. Listed rates and
-percentiles are the medians of those trials. The 12 ms hold was a delay after
-the append, not real projection SQL. These figures illustrate contention, not
-production capacity or Azure SQL performance.
+MongoDB #118 can make writers compete for the same next key using its
+document's unique ID. Here the stock SQL Server `IDENTITY` insert assigns
+different IDs. An explicit `MAX(CheckpointNumber) + 1` allocator could use a
+unique key and retries for short autocommit writes, but it would require
+different identity/insert configuration and a durable floor so deleting the
+highest commit cannot reuse a published checkpoint. Under ambient writes,
+contenders for the same key would still wait for the other transaction.
+That is not a drop-in optimization for this schema or transaction model.
 
-| Writers | Post-append hold | Legacy commits/s | Safe commits/s | Legacy p95 / p99 | Safe p95 / p99 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | 0 ms | 533 | 520 | 2.93 / 5.60 ms | 3.51 / 5.53 ms |
-| 8 | 0 ms | 2,264 | 895 | 5.67 / 14.46 ms | 12.31 / 19.27 ms |
-| 8 | 12 ms | 521 | 74 | 18.21 / 21.04 ms | 116.46 / 134.78 ms |
+### Initial performance comparison
 
-The hold case is the most relevant to #72's ambient-transaction concern.
-Before opting in on a heavily contended store, measure its actual workload.
-This protocol is a correctness-first choice, not a recommended default for
-high-throughput writers.
+Local SQL Server 2022 and .NET 10, pooled loopback connections, eight writers
+on separate streams and buckets, and one append per ambient transaction.
+Three trials per configuration; the hold was a delay after the append,
+not actual projection SQL. The active reader repeatedly polled every 20 ms
+after each completed poll. Times below are medians of the trial percentiles.
+
+| Workload | Exclusive writer lock | Shared writers + poll fence | Legacy, no guarantee |
+| --- | ---: | ---: | ---: |
+| No hold, no poller: commits/s | 901 | 1,732 | 2,157–2,510 |
+| 12 ms hold, no poller: commits/s | 75 | 540 | 528–551 |
+| 12 ms hold, one poller: commits/s | 77 | 473 | 520–528 |
+| 12 ms hold, one poller: p95 append | 115 ms | 24 ms | 18–19 ms |
+| 12 ms hold, one poller: p95 poll duration | 4 ms | 18 ms | about 6 ms |
+
+These are local workload comparisons, not production capacity or event
+delivery latency estimates. Use representative transaction lengths and poller
+counts for deployment decisions. In particular, a poll that waits for a long
+ambient transaction can add latency to both readers and later writers.

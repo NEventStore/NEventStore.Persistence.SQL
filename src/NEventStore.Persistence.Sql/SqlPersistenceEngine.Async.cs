@@ -426,6 +426,11 @@ namespace NEventStore.Persistence.Sql
 
 					scope?.Complete();
 				}
+				catch (OperationCanceledException) when (independentRead && cancellationToken.IsCancellationRequested)
+				{
+					// Let safe polling stop cleanly; disposal rolls back any held polling fence.
+					throw;
+				}
 				catch (Exception e)
 				{
 					if (Logger.IsEnabled(LogLevel.Debug))

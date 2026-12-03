@@ -139,6 +139,49 @@ public class SafeCheckpointPollingTests
 	}
 
 	[Test]
+	public async Task Canceling_a_waiting_poll_does_not_deliver_or_leave_the_fence_held()
+	{
+		await WithDatabase(true, async settings =>
+		{
+			var dialect = new MsSqlDialect(false, true);
+			using var engine = Open(settings, dialect);
+			engine.Initialize();
+			var ready = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+			var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+			using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+			using var cancellation = new CancellationTokenSource();
+			using var signal = timeout.Token.Register(() =>
+			{
+				ready.TrySetCanceled();
+				release.TrySetCanceled();
+				cancellation.Cancel();
+			});
+			var writer = HoldLowerWrite(settings, dialect, true, ready, release);
+			var safe = (ISafeCheckpointPolling)engine;
+			var received = new List<long>();
+			Task? waitingPoll = null;
+			long lower;
+			try
+			{
+				lower = await ready.Task;
+				waitingPoll = safe.ReadForPollingAsync(0, Bucket, Collect(received), cancellation.Token);
+				await AssertReaderFenceIsWaiting(settings, timeout.Token);
+				cancellation.Cancel();
+				await Assert.CatchAsync<OperationCanceledException>(() => waitingPoll);
+				Assert.That(received, Is.Empty);
+			}
+			finally
+			{
+				release.TrySetResult(true);
+				await writer;
+				if (waitingPoll != null)
+					await Task.WhenAny(waitingPoll, Task.Delay(TimeSpan.FromSeconds(5)));
+			}
+			Assert.That(safe.ReadForPolling(0, Bucket).Select(c => c.CheckpointToken), Is.EqualTo(new[] { lower }));
+		});
+	}
+
+	[Test]
 	public async Task A_new_append_does_not_move_the_window_while_the_reader_is_paging()
 	{
 		await WithDatabase(true, async settings =>

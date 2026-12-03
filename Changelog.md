@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add opt-in safe checkpoint polling for the built-in SQL Server provider ([#72](https://github.com/NEventStore/NEventStore.Persistence.SQL/issues/72), [#21](https://github.com/NEventStore/NEventStore.Persistence.SQL/issues/21)). It preserves numeric checkpoints, but coordinates all writers in the store and can increase write latency under long transactions. See [Safe checkpoint polling on SQL Server](docs/SqlServer-Safe-Checkpoint-Polling.md) for rollout and limitations.
+- Add opt-in safe checkpoint polling for the built-in SQL Server provider ([#72](https://github.com/NEventStore/NEventStore.Persistence.SQL/issues/72), [#21](https://github.com/NEventStore/NEventStore.Persistence.SQL/issues/21)). It preserves numeric checkpoints and concurrent writes; a safe poll may wait for in-flight transactions before capturing its checkpoint boundary. See [Safe checkpoint polling on SQL Server](docs/SqlServer-Safe-Checkpoint-Polling.md) for rollout and limitations.
 
 - Use ordered keyset paging for checkpoint reads on SQL Server, PostgreSQL, MySQL, Oracle, and SQLite. A deletion before the next page no longer shifts it, and zero page size reads without a page limit. Keep the existing behavior for non-checkpoint reads. No schema change. [#63](https://github.com/NEventStore/NEventStore.Persistence.SQL/issues/63)
 
