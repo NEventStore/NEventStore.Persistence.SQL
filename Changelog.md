@@ -8,7 +8,9 @@
 
 ### Breaking Changes
 
-- Subclasses of the built-in SQL dialects now inherit checkpoint keyset paging when using the built-in statement execution path. Overrides of the old `GetCommitsFrom…Checkpoint` SQL properties are not used by that path. To preserve custom checkpoint SQL, override `GetCheckpointKeysetQuery(bool scoped, bool bounded, int pageSize)` and return `null` for the relevant query shapes, or migrate those queries to ordered keyset SQL. Other `ISqlDialect` implementations and separate statement wrappers keep their existing behavior.
+- **Derived SQL dialects and checkpoint overrides (#63).** Keyset paging is now the default for subclasses of built-in SQL dialects that use the built-in statement executor. It **does not call** the old virtual checkpoint SQL properties, so filters, joins, or hints in those overrides will no longer be applied even though the subclass still compiles.
+  - Move the customization to `GetCheckpointKeysetQuery(bool scoped, bool bounded, int pageSize)` to use keyset paging, or return `null` for the affected shapes to keep the previous SQL and offset paging.
+  - Independent `ISqlDialect` implementations, dialects that disable paging, and separate custom statement wrappers retain their existing behavior. See the [migration guide and examples](docs/Checkpoint-Seek-Paging.md#upgrading-a-derived-dialect).
 
 ## 10.2.0
 
