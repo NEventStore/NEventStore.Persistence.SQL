@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/NEventStore.Persistence.Sql/NEventStore.Persistence.Sql.Core.csproj" />
+    <ProjectReference Include="../../dependencies/NEventStore/src/NEventStore.Serialization.Binary/NEventStore.Serialization.Binary.Core.csproj" />
+    <ProjectReference Include="../../dependencies/NEventStore/src/NEventStore.Persistence.AcceptanceTests/NEventStore.Persistence.AcceptanceTests.Core.csproj" />
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="7.0.1" />
+  </ItemGroup>
+</Project>
