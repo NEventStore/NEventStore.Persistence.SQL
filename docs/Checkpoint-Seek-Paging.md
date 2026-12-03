@@ -14,24 +14,165 @@ commits. Ordered publication is tracked in [#72](https://github.com/NEventStore/
 
 **Breaking change:** subclasses of the built-in SQL Server, PostgreSQL, MySQL,
 Oracle, and SQLite dialects inherit keyset paging when they use the built-in
-statement path. The keyset path does not call the older virtual checkpoint SQL
-properties. If those overrides add a filter, join, or hint, either port that
-change to the new hook or keep offset paging explicitly:
+statement executor. Keyset paging bypasses the four old virtual checkpoint SQL
+properties. If one of your overrides adds a filter, join, or hint, migrate it to
+the new hook or return `null` to keep that query on offset paging. Otherwise its
+customization will no longer be applied, even though your subclass still compiles.
+
+### 1. Inherit keyset paging without changing your queries
+
+If your subclass only customizes unrelated behavior, leave the checkpoint hook
+alone. The new keyset paging is inherited. This example keeps the SQL Server
+read-locking option explicit:
 
 ```csharp
-protected override string? GetCheckpointKeysetQuery(bool scoped, bool bounded, int pageSize)
-    => null;
+using NEventStore.Persistence.Sql.SqlDialects;
+
+public sealed class ApplicationSqlDialect : MsSqlDialect
+{
+    public ApplicationSqlDialect(bool useCommitReadLocking = false)
+        : base(useReadCommittedLockForCommitReads: useCommitReadLocking)
+    {
+    }
+}
 ```
 
-Return `null` only for the shapes that need the old SQL, or call the base hook and
-adapt its keyset query. Custom SQL must return the same commit columns in the
-same order, seek after the active lower checkpoint parameter, retain the bucket
-filter and upper bound when requested, and order by checkpoint. Don't bind a
-limit for page size zero or use the offset parameter.
+Register the subclass as before, for example
+`.WithDialect(new ApplicationSqlDialect())` on your SQL persistence wireup.
 
-Independent `ISqlDialect` implementations, subclasses that disable paging, and
-custom statement wrappers that don't use the built-in executor keep their
-existing paging behavior.
+### 2. Keep existing offset SQL
+
+If you need to preserve several legacy checkpoint SQL overrides for now, add
+the following override to your existing dialect. It makes all four checkpoint
+query shapes use the old virtual properties and offset paging:
+
+```csharp
+using NEventStore.Persistence.Sql.SqlDialects;
+
+public class CompatibilitySqlDialect : MsSqlDialect
+{
+    // Keep any existing GetCommitsFrom...Checkpoint overrides in this class.
+    protected override string? GetCheckpointKeysetQuery(
+        bool scoped, bool bounded, int pageSize) => null;
+}
+```
+
+You can also opt out for only the shape whose SQL you haven't migrated. This
+example keeps a custom global, open-ended feed on offset paging, while other
+checkpoint reads still use keyset paging:
+
+```csharp
+using NEventStore.Persistence.Sql.SqlDialects;
+
+public sealed class LegacyGlobalFeedDialect : MsSqlDialect
+{
+    public override string GetCommitsFromCheckpoint =>
+        base.GetCommitsFromCheckpoint.Replace(
+            "FROM Commits", "FROM Commits WITH (READCOMMITTEDLOCK)");
+
+    protected override string? GetCheckpointKeysetQuery(
+        bool scoped, bool bounded, int pageSize) =>
+        !scoped && !bounded
+            ? null
+            : base.GetCheckpointKeysetQuery(scoped, bounded, pageSize);
+}
+```
+
+The two flags correspond to these public read methods, including their async equivalents:
+
+| `scoped` | `bounded` | Checkpoint read | Legacy SQL property |
+| --- | --- | --- | --- |
+| `false` | `false` | `GetFrom(after)` | `GetCommitsFromCheckpoint` |
+| `true` | `false` | `GetFrom(bucket, after)` | `GetCommitsFromBucketAndCheckpoint` |
+| `false` | `true` | `GetFromTo(after, upper)` | `GetCommitsFromToCheckpoint` |
+| `true` | `true` | `GetFromTo(bucket, after, upper)` | `GetCommitsFromToBucketAndCheckpoint` |
+
+### 3. Carry a custom filter into the built-in keyset query
+
+If the change is small, call the base hook and adapt its SQL. This example
+excludes the fixed `maintenance` bucket from global feeds without changing
+bucket-scoped reads. The built-in query retains its bounds, ordering, page limit,
+and any configured SQL Server read-locking hint:
+
+```csharp
+using System;
+using NEventStore.Persistence.Sql.SqlDialects;
+
+public sealed class ApplicationFeedDialect : MsSqlDialect
+{
+    protected override string? GetCheckpointKeysetQuery(
+        bool scoped, bool bounded, int pageSize)
+    {
+        var sql = base.GetCheckpointKeysetQuery(scoped, bounded, pageSize);
+        if (scoped || sql is null)
+            return sql;
+
+        const string where = "WHERE ";
+        int index = sql.IndexOf(where, StringComparison.Ordinal);
+        if (index < 0)
+            throw new InvalidOperationException("The checkpoint query has no WHERE clause.");
+
+        // This is a fixed application filter, not interpolated user input.
+        return sql.Insert(index + where.Length, "BucketId <> 'maintenance' AND ");
+    }
+}
+```
+
+This rewrite is specific to the built-in SQL Server query shape. Test it if
+you upgrade the provider or change the base dialect.
+
+### 4. Supply a complete keyset query
+
+For a larger change, return your own SQL. This example supplies both global
+query shapes and delegates bucket-scoped reads to the built-in query:
+
+```csharp
+using NEventStore.Persistence.Sql.SqlDialects;
+
+public sealed class CustomGlobalFeedDialect : MsSqlDialect
+{
+    protected override string? GetCheckpointKeysetQuery(
+        bool scoped, bool bounded, int pageSize)
+    {
+        if (scoped)
+            return base.GetCheckpointKeysetQuery(scoped, bounded, pageSize);
+
+        var lower = bounded ? FromCheckpointNumber : CheckpointNumber;
+        var upper = bounded ? $" AND CheckpointNumber <= {ToCheckpointNumber}" : "";
+        var top = pageSize > 0 ? $"TOP ({Limit}) " : "";
+
+        return $"""
+            SELECT {top}BucketId, StreamId, StreamIdOriginal, StreamRevision,
+                CommitId, CommitSequence, CommitStamp, CheckpointNumber, Headers, Payload
+            FROM Commits
+            WHERE CheckpointNumber > {lower}{upper}
+              AND BucketId <> 'maintenance'
+            ORDER BY CheckpointNumber
+            """;
+    }
+}
+```
+
+A complete query must:
+
+- Return the standard commit columns in their existing order, including
+  `CheckpointNumber`, and return each matching checkpoint only once.
+- Use the active lower-bound parameter with `>`, preserve the bucket predicate
+  for scoped reads and `<= ToCheckpointNumber` for bounded reads, and order by
+  checkpoint ascending.
+- Use the dialect's `Limit` parameter only when `pageSize > 0`. Do not use
+  `Skip` or introduce other parameters that the statement does not bind.
+- Explicitly include any provider-specific hints your custom query needs.
+  Returning complete SQL does not automatically add the SQL Server read-locking
+  hint. Call the base hook if you want to retain its configured hint.
+
+After migrating, exercise sync and async reads, a range spanning multiple
+pages, and `PageSize = 0`. Check the expected checkpoints in order and verify
+that any filter, hint, or join from your old override is still in effect.
+
+Subclasses that disable paging, independent `ISqlDialect` implementations,
+and custom statement wrappers that don't use the built-in executor keep their
+existing paging behavior; the new keyset hook is not used for those reads.
 
 ## Large catch-up comparison
 
