@@ -2,6 +2,7 @@
 using System.Data;
 using System.Data.Common;
 using NEventStore.Serialization;
+using NEventStore.Persistence.Sql.SqlDialects;
 
 namespace NEventStore.Persistence.Sql
 {
@@ -19,9 +20,8 @@ namespace NEventStore.Persistence.Sql
 
 			return ExecuteQueryAsync((query, asyncObserver, cancellationToken) =>
 			{
-				string statement = _dialect.GetCommitsFromCheckpoint;
 				query.AddParameter(_dialect.CheckpointNumber, checkpointToken);
-				return query.ExecutePagedQueryAsync(statement, (_, _) => { }, asyncObserver, cancellationToken);
+				return ReadCheckpointPagesAsync(query, false, false, asyncObserver, cancellationToken);
 			},
 			adapter, cancellationToken);
 		}
@@ -38,10 +38,9 @@ namespace NEventStore.Persistence.Sql
 
 			return ExecuteQueryAsync((query, asyncObserver, cancellationToken) =>
 			{
-				string statement = _dialect.GetCommitsFromToCheckpoint;
 				query.AddParameter(_dialect.FromCheckpointNumber, fromCheckpointToken);
 				query.AddParameter(_dialect.ToCheckpointNumber, toCheckpointToken);
-				return query.ExecutePagedQueryAsync(statement, (_, _) => { }, asyncObserver, cancellationToken);
+				return ReadCheckpointPagesAsync(query, false, true, asyncObserver, cancellationToken);
 			},
 			adapter, cancellationToken);
 		}
@@ -58,10 +57,9 @@ namespace NEventStore.Persistence.Sql
 
 			return ExecuteQueryAsync((query, asyncObserver, cancellationToken) =>
 			{
-				string statement = _dialect.GetCommitsFromBucketAndCheckpoint;
 				query.AddParameter(_dialect.BucketId, bucketId, DbType.AnsiString);
 				query.AddParameter(_dialect.CheckpointNumber, checkpointToken);
-				return query.ExecutePagedQueryAsync(statement, (_, _) => { }, asyncObserver, cancellationToken);
+				return ReadCheckpointPagesAsync(query, true, false, asyncObserver, cancellationToken);
 			},
 			adapter, cancellationToken);
 		}
@@ -78,13 +76,23 @@ namespace NEventStore.Persistence.Sql
 
 			return ExecuteQueryAsync((query, asyncObserver, cancellationToken) =>
 			{
-				string statement = _dialect.GetCommitsFromToBucketAndCheckpoint;
 				query.AddParameter(_dialect.BucketId, bucketId, DbType.AnsiString);
 				query.AddParameter(_dialect.FromCheckpointNumber, fromCheckpointToken);
 				query.AddParameter(_dialect.ToCheckpointNumber, toCheckpointToken);
-				return query.ExecutePagedQueryAsync(statement, (_, _) => { }, asyncObserver, cancellationToken);
+				return ReadCheckpointPagesAsync(query, true, true, asyncObserver, cancellationToken);
 			},
 			adapter, cancellationToken);
+		}
+
+		/// <summary>Uses the same checkpoint seek rule as the synchronous reader.</summary>
+		private Task ReadCheckpointPagesAsync(IDbStatement query, bool scoped, bool bounded,
+			IAsyncObserver<IDataRecord> observer, CancellationToken cancellationToken)
+		{
+			if (query is CommonDbStatement builtIn &&
+				CheckpointKeysetQuery.Create(_dialect, scoped, bounded, query.PageSize) is { } keyset)
+				return builtIn.ExecuteCheckpointPagesAsync(keyset, AdvanceCheckpoint(bounded), observer, cancellationToken);
+
+			return query.ExecutePagedQueryAsync(GetOffsetCheckpointQuery(scoped, bounded), (_, _) => { }, observer, cancellationToken);
 		}
 
 		/// <inheritdoc/>

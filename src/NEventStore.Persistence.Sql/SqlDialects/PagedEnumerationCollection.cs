@@ -17,6 +17,7 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		private readonly IEnumerable<IDisposable> _disposable = [];
 		private readonly NextPageDelegate _nextPage;
 		private readonly int _pageSize;
+		private readonly bool _useOffset;
 		private readonly TransactionScope? _scope;
 
 		private IDataRecord? _current;
@@ -34,12 +35,20 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 			NextPageDelegate nextPage,
 			int pageSize,
 			params IDisposable[] disposable)
+			: this(scope, dialect, command, nextPage, pageSize, true, disposable)
+		{
+		}
+
+		/// <summary>Initializes a paged reader with optional offset tracking.</summary>
+		internal PagedEnumerationCollection(TransactionScope? scope, ISqlDialect dialect, IDbCommand command,
+			NextPageDelegate nextPage, int pageSize, bool useOffset, params IDisposable[] disposable)
 		{
 			_scope = scope;
 			_dialect = dialect;
 			_command = command;
 			_nextPage = nextPage;
 			_pageSize = pageSize;
+			_useOffset = useOffset;
 			_disposable = disposable ?? _disposable;
 		}
 
@@ -149,7 +158,8 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		{
 			if (_pageSize > 0 && _position >= _pageSize)
 			{
-				_command.SetParameter(_dialect.Skip, _position);
+				if (_useOffset)
+					_command.SetParameter(_dialect.Skip, _position);
 				if (_current is null)
 				{
 					throw new InvalidOperationException("Enumeration not started.");
@@ -179,6 +189,9 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 				Logger.LogTrace(Messages.EnumeratedRowCount, _position);
 			}
 			_reader.Dispose();
+			// A seek only needs the current page count, even for streams larger than Int32.MaxValue.
+			if (!_useOffset)
+				_position = 0;
 			_reader = OpenNextPage();
 
 			if (_reader.Read())

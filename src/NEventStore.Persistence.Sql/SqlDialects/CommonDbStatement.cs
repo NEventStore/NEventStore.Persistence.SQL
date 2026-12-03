@@ -201,6 +201,15 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 			return ExecuteQuery(queryText, nextPage, pageSize);
 		}
 
+		/// <summary>Executes checkpoint pages without sending an unused offset parameter.</summary>
+		internal IEnumerable<IDataRecord> ExecuteCheckpointPages(string query, NextPageDelegate nextPage)
+		{
+			if (PageSize > 0)
+				Parameters.Add(Dialect.Limit, Tuple.Create((object)PageSize, (DbType?)null));
+
+			return ExecuteQuery(query, nextPage, PageSize, useOffset: false);
+		}
+
 		/// <inheritdoc/>
 		protected virtual void Dispose(bool disposing)
 		{
@@ -218,13 +227,18 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 
 		/// <inheritdoc/>
 		protected virtual IEnumerable<IDataRecord> ExecuteQuery(string queryText, NextPageDelegate nextPage, int pageSize)
+			=> ExecuteQuery(queryText, nextPage, pageSize, useOffset: true);
+
+		/// <summary>Builds a reader for either offset paging or a checkpoint seek.</summary>
+		private IEnumerable<IDataRecord> ExecuteQuery(string queryText, NextPageDelegate nextPage, int pageSize, bool useOffset)
 		{
-			Parameters.Add(Dialect.Skip, Tuple.Create((object)0, (DbType?)null));
+			if (useOffset)
+				Parameters.Add(Dialect.Skip, Tuple.Create((object)0, (DbType?)null));
 			IDbCommand command = BuildCommand(queryText);
 
 			try
 			{
-				return new PagedEnumerationCollection(_scope, Dialect, command, nextPage, pageSize, this);
+				return new PagedEnumerationCollection(_scope, Dialect, command, nextPage, pageSize, useOffset, this);
 			}
 			catch (Exception)
 			{
@@ -328,10 +342,20 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		}
 
 		/// <inheritdoc/>
-		public async Task ExecutePagedQueryAsync(string queryText, NextPageDelegate nextPage, IAsyncObserver<IDataRecord> asyncObserver, CancellationToken cancellationToken)
+		public Task ExecutePagedQueryAsync(string queryText, NextPageDelegate nextPage, IAsyncObserver<IDataRecord> asyncObserver, CancellationToken cancellationToken)
+			=> ExecutePagedQueryAsync(queryText, nextPage, asyncObserver, cancellationToken, useOffset: true);
+
+		/// <summary>Streams checkpoint pages without binding an offset or limiting an unpaged read.</summary>
+		internal Task ExecuteCheckpointPagesAsync(string queryText, NextPageDelegate nextPage,
+			IAsyncObserver<IDataRecord> observer, CancellationToken cancellationToken)
+			=> ExecutePagedQueryAsync(queryText, nextPage, observer, cancellationToken, useOffset: false);
+
+		/// <summary>Streams pages while keeping checkpoint and offset continuation rules separate.</summary>
+		private async Task ExecutePagedQueryAsync(string queryText, NextPageDelegate nextPage,
+			IAsyncObserver<IDataRecord> asyncObserver, CancellationToken cancellationToken, bool useOffset)
 		{
 			int pageSize = Dialect.CanPage ? PageSize : InfinitePageSize;
-			if (Dialect.CanPage)
+			if (Dialect.CanPage && (useOffset || pageSize > 0))
 			{
 				if (Logger.IsEnabled(LogLevel.Trace))
 				{
@@ -339,7 +363,8 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 				}
 				Parameters.Add(Dialect.Limit, Tuple.Create((object)(pageSize > 0 ? pageSize : int.MaxValue), (DbType?)null));
 			}
-			Parameters.Add(Dialect.Skip, Tuple.Create((object)0, (DbType?)null));
+			if (useOffset)
+				Parameters.Add(Dialect.Skip, Tuple.Create((object)0, (DbType?)null));
 			using (var command = BuildCommand(queryText))
 			{
 				// keep reading in pages until we have no more records to read.
@@ -359,11 +384,19 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 									await asyncObserver.OnCompletedAsync(cancellationToken).ConfigureAwait(false);
 									return;
 								}
-								position++;
 								recordsRead++;
-								if (pageSize > 0 && position >= pageSize)
+								if (useOffset)
 								{
-									command.SetParameter(Dialect.Skip, position);
+									position++;
+									if (pageSize > 0 && position >= pageSize)
+									{
+										command.SetParameter(Dialect.Skip, position);
+										nextPage(command, reader);
+									}
+								}
+								else if (pageSize > 0 && recordsRead == pageSize)
+								{
+									// Rebind once per full page, after the observer accepts its last row.
 									nextPage(command, reader);
 								}
 							}

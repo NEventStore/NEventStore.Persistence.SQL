@@ -92,7 +92,7 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		/// <summary>Applies the optional READCOMMITTEDLOCK hint to a public commit-read query.</summary>
 		/// <param name="query">A SQL Server query that returns commits to the caller.</param>
 		/// <returns>The query with the configured read semantics.</returns>
-		private string AddReadCommittedLockToFromCommits(string query)
+		internal string AddReadCommittedLockToFromCommits(string query)
 		{
 			// Custom consumers can use any commit-read API. Leave writes and snapshot queries alone.
 			return _useReadCommittedLockForCommitReads
