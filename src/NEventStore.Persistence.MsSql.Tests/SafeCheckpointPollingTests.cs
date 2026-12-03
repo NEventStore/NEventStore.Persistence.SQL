@@ -88,7 +88,9 @@ public class SafeCheckpointPollingTests
 			});
 			var delayed = HoldLowerWrite(settings, dialect, useAsync, ready, release);
 			Task<long>? competing = null;
+			Task<long[]>? pendingPoll = null;
 			long lower;
+			long higher;
 			string? bucket = scoped ? Bucket : null;
 			try
 			{
@@ -98,26 +100,34 @@ public class SafeCheckpointPollingTests
 					using var writer = Open(settings, dialect);
 					return await Write(writer, "higher", useAsync, scoped ? Bucket : "other-bucket");
 				});
-				await AssertWriterIsWaiting(settings, timeout.Token);
-
+				Assert.That(await Task.WhenAny(competing, Task.Delay(TimeSpan.FromSeconds(4), timeout.Token)),
+					Is.SameAs(competing), "a different writer can commit before the outer transaction completes");
+				higher = await competing;
+				Assert.That(higher, Is.GreaterThan(lower));
 				if (rcsi)
+					Assert.That(await ReadLegacy(reader, seed, useAsync, bucket), Is.EqualTo(new[] { higher }),
+						"the higher checkpoint really was published first");
+
+				pendingPoll = Task.Run(async () =>
 				{
 					var safe = (ISafeCheckpointPolling)reader;
-					var empty = new List<long>();
-					if (useAsync) await safe.ReadForPollingAsync(seed, bucket, Collect(empty), timeout.Token);
-					else empty.AddRange(safe.ReadForPolling(seed, bucket).Select(c => c.CheckpointToken));
-					Assert.That(empty, Is.Empty, "the in-flight lower commit and its waiting successor are not visible");
-				}
+					if (!useAsync) return safe.ReadForPolling(seed, bucket).Select(c => c.CheckpointToken).ToArray();
+					var result = new List<long>();
+					await safe.ReadForPollingAsync(seed, bucket, Collect(result), timeout.Token);
+					return result.ToArray();
+				});
+				await AssertReaderFenceIsWaiting(settings, timeout.Token);
+				Assert.That(pendingPoll.IsCompleted, Is.False, "the reader must not expose the higher commit yet");
 			}
 			finally
 			{
 				release.TrySetResult(commitLower);
 				await delayed;
 				if (competing != null) await competing;
+				if (pendingPoll != null) await pendingPoll;
 			}
 
-			var higher = await competing!;
-			Assert.That(higher, Is.GreaterThan(lower));
+			Assert.That(await pendingPoll!, Is.EqualTo(commitLower ? new[] { lower, higher } : new[] { higher }));
 			var first = await PollOne(reader, seed, bucket, useAsync);
 			Assert.That(first, Is.EqualTo(commitLower ? lower : higher));
 			using var restarted = Open(settings, dialect);
@@ -238,7 +248,7 @@ public class SafeCheckpointPollingTests
 		}
 	});
 
-	private static async Task AssertWriterIsWaiting(string settings, CancellationToken cancellationToken)
+	private static async Task AssertReaderFenceIsWaiting(string settings, CancellationToken cancellationToken)
 	{
 		using var probe = new SqlConnection(settings);
 		await probe.OpenAsync(cancellationToken);
@@ -254,7 +264,7 @@ public class SafeCheckpointPollingTests
 			if ((int)(await command.ExecuteScalarAsync(cancellationToken))! > 0) return;
 			await Task.Delay(25, cancellationToken);
 		}
-		Assert.Fail("the second writer must wait for the application's transaction-owned checkpoint lock");
+		Assert.Fail("the safe reader must wait for the in-flight writer at the checkpoint fence");
 	}
 
 	private static async Task<long> PollOne(IPersistStreams engine, long after, string? bucket, bool useAsync)
@@ -305,11 +315,14 @@ public class SafeCheckpointPollingTests
 		return commit!.CheckpointToken;
 	}
 
-	private static async Task<long[]> ReadLegacy(IPersistStreams engine, long after, bool useAsync)
+	private static async Task<long[]> ReadLegacy(IPersistStreams engine, long after, bool useAsync, string? bucket = Bucket)
 	{
-		if (!useAsync) return engine.GetFrom(Bucket, after).Select(c => c.CheckpointToken).ToArray();
+		if (!useAsync)
+			return (bucket == null ? engine.GetFrom(after) : engine.GetFrom(bucket, after))
+				.Select(c => c.CheckpointToken).ToArray();
 		var results = new List<long>();
-		await engine.GetFromAsync(Bucket, after, Collect(results), CancellationToken.None);
+		if (bucket == null) await engine.GetFromAsync(after, Collect(results), CancellationToken.None);
+		else await engine.GetFromAsync(bucket, after, Collect(results), CancellationToken.None);
 		return results.ToArray();
 	}
 
