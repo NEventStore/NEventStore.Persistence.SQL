@@ -13,33 +13,59 @@ namespace NEventStore.Persistence.MsSql.Tests;
 public class CheckpointReadLockTests
 {
 	private const string Bucket = "checkpoint-lock";
+	private const string DelayedStream = "delayed";
+	private static readonly DateTime CommitTime = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+	public enum Query
+	{
+		Checkpoint,
+		BoundedCheckpoint,
+		FromDate,
+		DateRange,
+		StreamRevision
+	}
 	private const string Hint = "WITH (READCOMMITTEDLOCK)";
 
 	[Test]
-	public void The_option_changes_only_the_two_legacy_poll_queries()
+	public void The_option_applies_only_to_all_public_commit_read_queries()
 	{
 		var ordinary = new MsSqlDialect();
-		var locked = new MsSqlDialect(useReadCommittedLockForCheckpointReads: true);
-		var explicitlyDisabled = new MsSqlDialect(useReadCommittedLockForCheckpointReads: false);
+		var locked = new MsSqlDialect(useReadCommittedLockForCommitReads: true);
+		var explicitlyDisabled = new MsSqlDialect(useReadCommittedLockForCommitReads: false);
 
-		ordinary.GetCommitsFromCheckpoint.Should().NotContain(Hint).And.Be(explicitlyDisabled.GetCommitsFromCheckpoint);
-		ordinary.GetCommitsFromBucketAndCheckpoint.Should().NotContain(Hint).And.Be(explicitlyDisabled.GetCommitsFromBucketAndCheckpoint);
-		locked.GetCommitsFromCheckpoint.Should().Contain("FROM Commits " + Hint);
-		locked.GetCommitsFromBucketAndCheckpoint.Should().Contain("FROM Commits " + Hint);
-		locked.GetCommitsFromStartingRevision.Should().Be(ordinary.GetCommitsFromStartingRevision);
-		locked.GetCommitsFromInstant.Should().Be(ordinary.GetCommitsFromInstant);
-		locked.GetCommitsFromToInstant.Should().Be(ordinary.GetCommitsFromToInstant);
-		locked.GetCommitsFromToCheckpoint.Should().Be(ordinary.GetCommitsFromToCheckpoint);
-		locked.GetCommitsFromToBucketAndCheckpoint.Should().Be(ordinary.GetCommitsFromToBucketAndCheckpoint);
+		Func<MsSqlDialect, string>[] commitReads =
+		[
+			d => d.GetCommitsFromCheckpoint,
+			d => d.GetCommitsFromBucketAndCheckpoint,
+			d => d.GetCommitsFromToCheckpoint,
+			d => d.GetCommitsFromToBucketAndCheckpoint,
+			d => d.GetCommitsFromStartingRevision,
+			d => d.GetCommitsFromInstant,
+			d => d.GetCommitsFromToInstant
+		];
+		foreach (var read in commitReads)
+		{
+			read(ordinary).Should().NotContain(Hint).And.Be(read(explicitlyDisabled));
+			read(locked).Should().Contain("FROM Commits " + Hint)
+				.And.Be(read(ordinary).Replace("FROM Commits", "FROM Commits " + Hint));
+		}
+
 		locked.GetSnapshot.Should().Be(ordinary.GetSnapshot);
+		locked.GetStreamsRequiringSnapshots.Should().Be(ordinary.GetStreamsRequiringSnapshots);
 		locked.PersistCommit.Should().Be(ordinary.PersistCommit);
 	}
 
-	[TestCase(false, false, true)]
-	[TestCase(false, true, false)]
-	[TestCase(true, false, false)]
-	[TestCase(true, true, true)]
-	public async Task Checkpoint_poll_waits_for_a_lower_insert_under_rcsi(bool useAsync, bool scoped, bool commit)
+	[TestCase(Query.Checkpoint, false, false, true)]
+	[TestCase(Query.Checkpoint, false, true, false)]
+	[TestCase(Query.Checkpoint, true, false, false)]
+	[TestCase(Query.Checkpoint, true, true, true)]
+	[TestCase(Query.BoundedCheckpoint, false, false, true)]
+	[TestCase(Query.BoundedCheckpoint, true, true, false)]
+	[TestCase(Query.FromDate, false, true, true)]
+	[TestCase(Query.DateRange, false, true, false)]
+	[TestCase(Query.StreamRevision, false, true, true)]
+	[TestCase(Query.StreamRevision, true, true, false)]
+	public async Task Commit_read_waits_for_a_matching_uncommitted_insert_under_rcsi(Query query, bool useAsync, bool scoped, bool commit)
 	{
 		var db = "NEventStore_Issue31_" + Guid.NewGuid().ToString("N");
 		var settings = new SqlConnectionStringBuilder(
@@ -62,7 +88,7 @@ public class CheckpointReadLockTests
 			settings.InitialCatalog = db;
 			using var ordinary = OpenEngine(settings.ConnectionString, new MsSqlDialect());
 			ordinary.Initialize();
-			var seed = ordinary.Commit("seed".BuildAttempt(bucketId: Bucket))!;
+			var seed = ordinary.Commit("seed".BuildAttempt(CommitTime, Bucket))!;
 
 			using var writer = new SqlConnection(settings.ConnectionString);
 			await writer.OpenAsync();
@@ -74,18 +100,26 @@ public class CheckpointReadLockTests
 				INSERT INTO dbo.Commits
 				    (BucketId, StreamId, StreamIdOriginal, StreamRevision, Items, CommitId, CommitSequence, CommitStamp, Headers, Payload)
 				OUTPUT INSERTED.CheckpointNumber
-				SELECT BucketId, REPLICATE('a', 40), 'delayed', StreamRevision, Items, NEWID(), CommitSequence, CommitStamp, Headers, Payload
+				SELECT BucketId, @streamHash, @stream, StreamRevision, Items, NEWID(), CommitSequence, CommitStamp, Headers, Payload
 				FROM dbo.Commits WHERE CheckpointNumber = @seed;
 				""";
 			insert.Parameters.AddWithValue("@seed", seed.CheckpointToken);
+			insert.Parameters.AddWithValue("@streamHash", new Sha1StreamIdHasher().GetHash(DelayedStream));
+			insert.Parameters.AddWithValue("@stream", DelayedStream);
 			long lower = (long)(await insert.ExecuteScalarAsync())!;
-			var higher = ordinary.Commit("higher".BuildAttempt(bucketId: Bucket))!.CheckpointToken;
+			var higher = ordinary.Commit("higher".BuildAttempt(CommitTime.AddMilliseconds(10), Bucket))!.CheckpointToken;
 			higher.Should().BeGreaterThan(lower);
-			(await Poll(ordinary, seed.CheckpointToken, useAsync, scoped)).Should().Equal(higher);
+			long[] ordinaryResult = query switch
+			{
+				Query.StreamRevision => [],
+				Query.FromDate or Query.DateRange => [seed.CheckpointToken, higher],
+				_ => [higher]
+			};
+			(await Read(ordinary, query, seed.CheckpointToken, higher, useAsync, scoped)).Should().Equal(ordinaryResult);
 
 			settings.ApplicationName = db;
-			using var locking = OpenEngine(settings.ConnectionString, new MsSqlDialect(useReadCommittedLockForCheckpointReads: true));
-			var pending = Task.Run(() => Poll(locking, seed.CheckpointToken, useAsync, scoped));
+			using var locking = OpenEngine(settings.ConnectionString, new MsSqlDialect(useReadCommittedLockForCommitReads: true));
+			var pending = Task.Run(() => Read(locking, query, seed.CheckpointToken, higher, useAsync, scoped));
 			try
 			{
 				using var check = admin.CreateCommand();
@@ -106,7 +140,7 @@ public class CheckpointReadLockTests
 					await Task.Delay(25);
 				}
 
-				waiting.Should().BeTrue("the opt-in poll must wait for the lower checkpoint's transaction");
+				waiting.Should().BeTrue("the opt-in read must wait for the uncommitted matching row");
 			}
 			finally
 			{
@@ -116,8 +150,10 @@ public class CheckpointReadLockTests
 				await pending;
 			}
 
-			(await pending).Should().Equal(commit ? new[] { lower, higher } : new[] { higher });
-			(await Poll(ordinary, higher, useAsync, scoped)).Should().BeEmpty();
+			var expected = commit ? ordinaryResult.Append(lower).OrderBy(checkpoint => checkpoint).ToArray() : ordinaryResult;
+			(await pending).Should().Equal(expected);
+			if (query == Query.Checkpoint)
+				(await Read(ordinary, query, higher, higher, useAsync, scoped)).Should().BeEmpty();
 		}
 		finally
 		{
@@ -128,16 +164,31 @@ public class CheckpointReadLockTests
 
 	private static IPersistStreams OpenEngine(string connectionString, MsSqlDialect dialect)
 	{
+#if NET8_0_OR_GREATER
+		// The fixture only serializes its own test commits, including when run by itself.
+		AppContext.SetSwitch("System.Runtime.Serialization.EnableUnsafeBinaryFormatterSerialization", true);
+#endif
 		var serializer = new BinarySerializer();
 		return new SqlPersistenceFactory(new NetStandardConnectionFactory(SqlClientFactory.Instance, connectionString),
 			serializer, new DefaultEventSerializer(serializer), dialect).Build();
 	}
 
-	private static async Task<long[]> Poll(IPersistStreams engine, long after, bool useAsync, bool scoped)
+	private static async Task<long[]> Read(IPersistStreams engine, Query query, long after, long upper, bool useAsync, bool scoped)
 	{
 		if (!useAsync)
-			return (scoped ? engine.GetFrom(Bucket, after) : engine.GetFrom(after))
-				.Select(commit => commit.CheckpointToken).ToArray();
+		{
+#pragma warning disable CS0618 // Verify the existing date-based commit-read APIs as well.
+			var commits = query switch
+			{
+				Query.BoundedCheckpoint => scoped ? engine.GetFromTo(Bucket, after, upper) : engine.GetFromTo(after, upper),
+				Query.FromDate => engine.GetFrom(Bucket, CommitTime),
+				Query.DateRange => engine.GetFromTo(Bucket, CommitTime, CommitTime.AddSeconds(1)),
+				Query.StreamRevision => engine.GetFrom(Bucket, DelayedStream, 1, 1),
+				_ => scoped ? engine.GetFrom(Bucket, after) : engine.GetFrom(after)
+			};
+#pragma warning restore CS0618
+			return commits.Select(commit => commit.CheckpointToken).ToArray();
+		}
 
 		var result = new List<long>();
 		var observer = new LambdaAsyncObserver<ICommit>((commit, _) =>
@@ -145,8 +196,17 @@ public class CheckpointReadLockTests
 			result.Add(commit.CheckpointToken);
 			return Task.FromResult(true);
 		}, (error, _) => Task.FromException(error));
-		if (scoped) await engine.GetFromAsync(Bucket, after, observer, CancellationToken.None);
-		else await engine.GetFromAsync(after, observer, CancellationToken.None);
+		var read = query switch
+		{
+			Query.BoundedCheckpoint => scoped
+				? engine.GetFromToAsync(Bucket, after, upper, observer, CancellationToken.None)
+				: engine.GetFromToAsync(after, upper, observer, CancellationToken.None),
+			Query.StreamRevision => engine.GetFromAsync(Bucket, DelayedStream, 1, 1, observer, CancellationToken.None),
+			_ => scoped
+				? engine.GetFromAsync(Bucket, after, observer, CancellationToken.None)
+				: engine.GetFromAsync(after, observer, CancellationToken.None)
+		};
+		await read;
 		return result.ToArray();
 	}
 }
