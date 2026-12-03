@@ -1,14 +1,12 @@
 using System.Data;
 using System.Transactions;
+using Microsoft.Data.SqlClient;
 using NEventStore.Persistence.Sql.SqlDialects;
 
 namespace NEventStore.Persistence.Sql
 {
 	public partial class SqlPersistenceEngine
 	{
-		// The writer gate makes every committed checkpoint a safe ceiling, even when IDs have gaps.
-		private const string GetSafeCheckpointTip = "SELECT ISNULL(MAX(CheckpointNumber), CONVERT(bigint, 0)) FROM Commits;";
-
 		/// <inheritdoc/>
 		public bool SupportsSafeCheckpointPolling =>
 			GetType() == typeof(SqlPersistenceEngine) && _dialect is MsSqlDialect { SupportsSafeCheckpointPolling: true };
@@ -34,7 +32,18 @@ namespace NEventStore.Persistence.Sql
 			var adapter = BuildICommitAsyncObserverAdapter(observer, cancellationToken);
 			return ExecuteQueryAsync(async (statement, records, token) =>
 			{
-				var tip = (await statement.ExecuteScalarAsync(GetSafeCheckpointTip, token).ConfigureAwait(false)).ToLong();
+				long tip;
+				try
+				{
+					tip = (await statement.ExecuteScalarAsync(MsSqlDialect.ReadCheckpointCeiling, token).ConfigureAwait(false)).ToLong();
+				}
+				catch (SqlException error) when (token.IsCancellationRequested)
+				{
+					// SqlClient can report canceling a blocked application lock as a SQL error.
+					throw new OperationCanceledException("Waiting for the checkpoint fence was canceled.", error, token);
+				}
+
+				token.ThrowIfCancellationRequested();
 				if (tip <= afterCheckpoint)
 				{
 					// An idle poll needs only the indexed ceiling lookup.
@@ -55,7 +64,7 @@ namespace NEventStore.Persistence.Sql
 			EnsureIndependentSafePolling();
 			var commits = ExecuteQuery(statement =>
 			{
-				var tip = statement.ExecuteScalar(GetSafeCheckpointTip).ToLong();
+				var tip = statement.ExecuteScalar(MsSqlDialect.ReadCheckpointCeiling).ToLong();
 				if (tip <= afterCheckpoint)
 				{
 					// No page enumerator will own these resources when the window is empty.
