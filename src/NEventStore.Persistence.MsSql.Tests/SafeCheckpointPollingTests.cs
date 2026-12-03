@@ -1,7 +1,10 @@
 #if NUNIT
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Data;
+using System.Data.Common;
 using System.Transactions;
+using IsolationLevel = System.Transactions.IsolationLevel;
 using Microsoft.Data.SqlClient;
 using NEventStore.Persistence.AcceptanceTests;
 using NEventStore.Persistence.Sql;
@@ -69,13 +72,18 @@ public class SafeCheckpointPollingTests
 	[TestCase(false, true, false, true)]
 	[TestCase(false, false, false, false)]
 	[TestCase(false, true, true, false)]
+	[TestCase(true, false, false, true, true)]
+	[TestCase(true, true, true, true, true)]
+	[TestCase(true, false, true, false, true)]
+	[TestCase(false, true, false, false, true)]
 	public async Task Safe_polling_resumes_without_missing_commits_or_stalling_at_rollback_gaps(
-		bool rcsi, bool useAsync, bool scoped, bool commitLower)
+		bool rcsi, bool useAsync, bool scoped, bool commitLower, bool derived = false)
 	{
 		await WithDatabase(rcsi, async settings =>
 		{
-			var dialect = new MsSqlDialect(useReadCommittedLockForCommitReads: false, enableSafeCheckpointPolling: true);
+			var dialect = derived ? new DateTimeDialect() : new MsSqlDialect(false, true);
 			using var reader = Open(settings, dialect);
+			Assert.That(((ISafeCheckpointPolling)reader).SupportsSafeCheckpointPolling, Is.True);
 			reader.Initialize();
 			var seed = await Write(reader, "seed", useAsync);
 			var ready = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -254,10 +262,8 @@ public class SafeCheckpointPollingTests
 	public void Safe_mode_rejects_disabled_or_unqualified_dialects_and_ambient_reads()
 	{
 		using var legacy = Open("Server=unused", new MsSqlDialect());
-		using var derived = Open("Server=unused", new DerivedDialect());
 		var legacyReader = (ISafeCheckpointPolling)legacy;
 		Assert.That(legacyReader.SupportsSafeCheckpointPolling, Is.False);
-		Assert.That(((ISafeCheckpointPolling)derived).SupportsSafeCheckpointPolling, Is.False);
 		Assert.Throws<NotSupportedException>(() => legacyReader.ReadForPolling(0, null));
 
 		using var engine = Open("Server=unused", new MsSqlDialect(false, true));
@@ -270,7 +276,62 @@ public class SafeCheckpointPollingTests
 		Assert.Throws<InvalidOperationException>(() => reader.ReadForPollingAsync(0, null, Collect([])));
 	}
 
-	private sealed class DerivedDialect() : MsSqlDialect(false, true);
+	[Test]
+	public void Derived_dialect_inherits_safe_polling_only_when_it_opts_in()
+	{
+		using var optedIn = Open("Server=unused", new DerivedDialect(true));
+		using var legacy = Open("Server=unused", new DerivedDialect(false));
+		Assert.That(((ISafeCheckpointPolling)optedIn).SupportsSafeCheckpointPolling, Is.True);
+		Assert.That(((ISafeCheckpointPolling)legacy).SupportsSafeCheckpointPolling, Is.False);
+	}
+
+	[Test]
+	public void Derived_dialects_cannot_advertise_safe_polling_when_replacing_protocol_hooks()
+	{
+		MsSqlDialect[] dialects = [new ImmediateLockTimeoutDialect(), new ExplicitPersistDialect(),
+			new TransactionDialect(), new StatementDialect(), new OffsetDialect(), new NonPagingDialect()];
+		foreach (var dialect in dialects)
+		{
+			using var engine = Open("Server=unused", dialect);
+			var reader = (ISafeCheckpointPolling)engine;
+			Assert.That(reader.SupportsSafeCheckpointPolling, Is.False, dialect.GetType().Name);
+			Assert.Throws<NotSupportedException>(() => reader.ReadForPolling(0, null));
+			Assert.Throws<NotSupportedException>(() => reader.ReadForPollingAsync(0, null, Collect([])));
+		}
+	}
+
+	private class DerivedDialect(bool enabled) : MsSqlDialect(false, enabled);
+
+	private sealed class DateTimeDialect() : DerivedDialect(true)
+	{
+		public override DateTime ToDateTime(object value) => base.ToDateTime(value).ToUniversalTime();
+	}
+
+	private sealed class ExplicitPersistDialect() : DerivedDialect(true), ISqlDialect
+	{
+		string ISqlDialect.PersistCommit => new MsSqlDialect().PersistCommit;
+	}
+
+	private sealed class TransactionDialect() : DerivedDialect(true)
+	{
+		public override DbTransaction? OpenTransaction(DbConnection connection) => null;
+	}
+
+	private sealed class StatementDialect() : DerivedDialect(true)
+	{
+		public override IDbStatement BuildStatement(TransactionScope? scope, ConnectionScope connection,
+			DbTransaction? transaction) => throw new NotImplementedException();
+	}
+
+	private sealed class OffsetDialect() : DerivedDialect(true)
+	{
+		protected override string? GetCheckpointKeysetQuery(bool scoped, bool bounded, int pageSize) => null;
+	}
+
+	private sealed class NonPagingDialect() : DerivedDialect(true)
+	{
+		public override bool CanPage => false;
+	}
 
 	private static Task HoldLowerWrite(string settings, MsSqlDialect dialect, bool useAsync,
 		TaskCompletionSource<long> ready, TaskCompletionSource<bool> release) => Task.Run(async () =>
