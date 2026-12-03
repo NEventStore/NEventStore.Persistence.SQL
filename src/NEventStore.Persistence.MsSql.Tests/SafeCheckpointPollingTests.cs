@@ -156,6 +156,48 @@ public class SafeCheckpointPollingTests
 	}
 
 	[Test]
+	public async Task Failure_to_acquire_the_gate_does_not_insert_a_commit()
+	{
+		await WithDatabase(true, async settings =>
+		{
+			var dialect = new MsSqlDialect(false, true);
+			using var reader = Open(settings, dialect);
+			reader.Initialize();
+
+			using var holder = new SqlConnection(settings);
+			await holder.OpenAsync();
+			using var transaction = holder.BeginTransaction();
+			using var lockCommand = holder.CreateCommand();
+			lockCommand.Transaction = transaction;
+			lockCommand.CommandText = """
+				DECLARE @result int;
+				EXEC @result = sys.sp_getapplock
+				    @Resource = N'NEventStore:Commits:CheckpointWriter',
+				    @LockMode = N'Exclusive', @LockOwner = N'Transaction',
+				    @DbPrincipal = N'public';
+				SELECT @result;
+				""";
+			Assert.That((int)(await lockCommand.ExecuteScalarAsync())!, Is.GreaterThanOrEqualTo(0));
+
+			using var timedOutWriter = Open(settings, new ImmediateLockTimeoutDialect());
+			var failure = await Assert.ThrowsAsync<StorageException>(async () =>
+				await Write(timedOutWriter, "timed-out", true));
+			Assert.That((failure!.InnerException as SqlException)?.Number, Is.EqualTo(51072));
+
+			transaction.Rollback();
+			Assert.That(((ISafeCheckpointPolling)reader).ReadForPolling(0, Bucket), Is.Empty);
+			Assert.That(await Write(reader, "timed-out", true), Is.EqualTo(1),
+				"the failed batch must not even allocate a checkpoint");
+		});
+	}
+
+	private sealed class ImmediateLockTimeoutDialect() : MsSqlDialect(false, true)
+	{
+		// SET options issued by a parameterized command are scoped to that batch.
+		public override string PersistCommit => "SET LOCK_TIMEOUT 0;\n" + base.PersistCommit;
+	}
+
+	[Test]
 	public void Safe_mode_rejects_disabled_or_unqualified_dialects_and_ambient_reads()
 	{
 		using var legacy = Open("Server=unused", new MsSqlDialect());
