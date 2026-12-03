@@ -4,6 +4,7 @@ using System.Transactions;
 using Microsoft.Extensions.Logging;
 using NEventStore.Logging;
 using NEventStore.Serialization;
+using NEventStore.Persistence.Sql.SqlDialects;
 
 namespace NEventStore.Persistence.Sql
 {
@@ -316,10 +317,9 @@ namespace NEventStore.Persistence.Sql
 
 			return ExecuteQuery(query =>
 			{
-				string statement = _dialect.GetCommitsFromBucketAndCheckpoint;
 				query.AddParameter(_dialect.BucketId, bucketId, DbType.AnsiString);
 				query.AddParameter(_dialect.CheckpointNumber, checkpointToken);
-				return query.ExecutePagedQuery(statement, (_, _) => { })
+				return ReadCheckpointPages(query, scoped: true, bounded: false)
 					.Select(x => x.GetCommit(_serializer, _eventSerializer, _dialect));
 			});
 		}
@@ -334,11 +334,10 @@ namespace NEventStore.Persistence.Sql
 
 			return ExecuteQuery(query =>
 			{
-				string statement = _dialect.GetCommitsFromToBucketAndCheckpoint;
 				query.AddParameter(_dialect.BucketId, bucketId, DbType.AnsiString);
 				query.AddParameter(_dialect.FromCheckpointNumber, fromCheckpointToken);
 				query.AddParameter(_dialect.ToCheckpointNumber, toCheckpointToken);
-				return query.ExecutePagedQuery(statement, (_, _) => { })
+				return ReadCheckpointPages(query, scoped: true, bounded: true)
 					.Select(x => x.GetCommit(_serializer, _eventSerializer, _dialect));
 			});
 		}
@@ -353,9 +352,8 @@ namespace NEventStore.Persistence.Sql
 
 			return ExecuteQuery(query =>
 			{
-				string statement = _dialect.GetCommitsFromCheckpoint;
 				query.AddParameter(_dialect.CheckpointNumber, checkpointToken);
-				return query.ExecutePagedQuery(statement, (_, _) => { })
+				return ReadCheckpointPages(query, scoped: false, bounded: false)
 					.Select(x => x.GetCommit(_serializer, _eventSerializer, _dialect));
 			});
 		}
@@ -370,13 +368,39 @@ namespace NEventStore.Persistence.Sql
 
 			return ExecuteQuery(query =>
 			{
-				string statement = _dialect.GetCommitsFromToCheckpoint;
 				query.AddParameter(_dialect.FromCheckpointNumber, fromCheckpointToken);
 				query.AddParameter(_dialect.ToCheckpointNumber, toCheckpointToken);
-				return query.ExecutePagedQuery(statement, (_, _) => { })
+				return ReadCheckpointPages(query, scoped: false, bounded: true)
 					.Select(x => x.GetCommit(_serializer, _eventSerializer, _dialect));
 			});
 		}
+
+		/// <summary>Reads checkpoint pages without shifting the next page when an earlier row disappears.</summary>
+		/// <remarks>Custom dialects and statements keep their existing SQL and paging behavior.</remarks>
+		private IEnumerable<IDataRecord> ReadCheckpointPages(IDbStatement query, bool scoped, bool bounded)
+		{
+			if (query is CommonDbStatement builtIn &&
+				CheckpointKeysetQuery.Create(_dialect, scoped, bounded, query.PageSize) is { } keyset)
+				return builtIn.ExecuteCheckpointPages(keyset, AdvanceCheckpoint(bounded));
+
+			return query.ExecutePagedQuery(GetOffsetCheckpointQuery(scoped, bounded), (_, _) => { });
+		}
+
+		/// <summary>Advances only the exclusive lower bound; a bounded query keeps its original ceiling.</summary>
+		private NextPageDelegate AdvanceCheckpoint(bool bounded)
+		{
+			string parameter = bounded ? _dialect.FromCheckpointNumber : _dialect.CheckpointNumber;
+			return (command, row) => command.SetParameter(parameter, row.CheckpointNumber());
+		}
+
+		/// <summary>Resolves the existing virtual SQL getter for a custom dialect or statement.</summary>
+		private string GetOffsetCheckpointQuery(bool scoped, bool bounded) => (scoped, bounded) switch
+		{
+			(true, true) => _dialect.GetCommitsFromToBucketAndCheckpoint,
+			(true, false) => _dialect.GetCommitsFromBucketAndCheckpoint,
+			(false, true) => _dialect.GetCommitsFromToCheckpoint,
+			_ => _dialect.GetCommitsFromCheckpoint
+		};
 
 		/// <inheritdoc/>
 		public bool IsDisposed
