@@ -35,12 +35,7 @@ public sealed class CheckpointPagingDeletionTests
 			command.CommandText = "PRAGMA journal_mode = WAL";
 			command.ExecuteScalar().Should().Be("wal");
 
-#if NET8_0_OR_GREATER
-			AppContext.SetSwitch("System.Runtime.Serialization.EnableUnsafeBinaryFormatterSerialization", true);
-#endif
-			var serializer = new BinarySerializer();
-			using var engine = new SqlPersistenceFactory(new NetStandardConnectionFactory(SqliteFactory.Instance, settings.ConnectionString),
-				serializer, new DefaultEventSerializer(serializer), new MicrosoftDataSqliteDialect(), pageSize: 1).Build();
+			using var engine = OpenEngine(settings, new MicrosoftDataSqliteDialect());
 			engine.Initialize();
 			var first = engine.Commit("first".BuildAttempt(bucketId: Bucket))!.CheckpointToken;
 			var second = engine.Commit("second".BuildAttempt(bucketId: Bucket))!.CheckpointToken;
@@ -66,6 +61,45 @@ public sealed class CheckpointPagingDeletionTests
 		{
 			Directory.Delete(directory, recursive: true);
 		}
+	}
+
+	[TestCase(false)]
+	[TestCase(true)]
+	public async Task A_derived_dialect_keeps_its_custom_checkpoint_query(bool useAsync)
+	{
+		var settings = new SqliteConnectionStringBuilder
+		{
+			DataSource = "nes-paging-" + Guid.NewGuid().ToString("N"),
+			Mode = SqliteOpenMode.Memory,
+			Cache = SqliteCacheMode.Shared,
+			Pooling = false
+		};
+		using var keepDatabaseAlive = new SqliteConnection(settings.ConnectionString);
+		keepDatabaseAlive.Open();
+		using var engine = OpenEngine(settings, new CustomSqliteDialect());
+		engine.Initialize();
+		var first = engine.Commit("first".BuildAttempt(bucketId: Bucket))!.CheckpointToken;
+		engine.Commit("not returned by this dialect".BuildAttempt(bucketId: "hidden"));
+		var last = engine.Commit("last".BuildAttempt(bucketId: Bucket))!.CheckpointToken;
+
+		// With one row per page, the custom statement must still filter and continue correctly.
+		(await CheckpointPagingTests.ReadAsync(engine, 0, useAsync: useAsync)).Should().Equal(first, last);
+	}
+
+	private static IPersistStreams OpenEngine(SqliteConnectionStringBuilder settings, MicrosoftDataSqliteDialect dialect)
+	{
+#if NET8_0_OR_GREATER
+		AppContext.SetSwitch("System.Runtime.Serialization.EnableUnsafeBinaryFormatterSerialization", true);
+#endif
+		var serializer = new BinarySerializer();
+		return new SqlPersistenceFactory(new NetStandardConnectionFactory(SqliteFactory.Instance, settings.ConnectionString),
+			serializer, new DefaultEventSerializer(serializer), dialect, pageSize: 1).Build();
+	}
+
+	private sealed class CustomSqliteDialect : MicrosoftDataSqliteDialect
+	{
+		public override string GetCommitsFromCheckpoint => base.GetCommitsFromCheckpoint.Replace(
+			"CheckpointNumber > @CheckpointNumber", "CheckpointNumber > @CheckpointNumber AND BucketId <> 'hidden'");
 	}
 }
 #endif

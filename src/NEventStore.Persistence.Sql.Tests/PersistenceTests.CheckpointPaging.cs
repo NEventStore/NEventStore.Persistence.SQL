@@ -20,7 +20,14 @@ public sealed class CheckpointPagingTests
 		using var fixture = new PersistenceEngineFixture();
 		fixture.Initialize(pageSize);
 		var engine = fixture.Persistence!;
-		ICommit Write(string name, string bucket) => engine.Commit(name.BuildAttempt(bucketId: bucket))!;
+		using var referenceReader = fixture.CreateCheckpointReferenceReader();
+		ICommit Write(string name, string bucket)
+		{
+			engine.Commit(name.BuildAttempt(bucketId: bucket)).Should().NotBeNull();
+			// Oracle's existing write result does not report the assigned checkpoint.
+			// Use a separate, paged stream reader so the expected value is independent of the tested query.
+			return referenceReader.GetFrom(bucket, name, 1, 1).Single();
+		}
 
 		var start = Write("start", SelectedBucket);
 		var b1 = Write("b1", OtherBucket);
@@ -85,5 +92,10 @@ public sealed class CheckpointPagingTests
 		});
 		return result.ToArray();
 	}
+}
+public partial class PersistenceEngineFixture
+{
+	// Use the initialized fixture's store without owning its schema or changing the tested page size.
+	internal IPersistStreams CreateCheckpointReferenceReader() => _createPersistence(2);
 }
 #endif
