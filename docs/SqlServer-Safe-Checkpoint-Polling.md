@@ -1,6 +1,6 @@
 # Safe checkpoint polling on SQL Server
 
-Safe polling is opt-in. Enable it on the stock SQL Server dialect used by **every
+Safe polling is opt-in. Enable it on the qualified SQL Server dialect used by **every
 writer** targeting the same `Commits` table, and on the persistence engine used
 by the poller:
 
@@ -18,6 +18,30 @@ Use the bucket overload for a bucket-scoped projection. Persist the original
 checkpoint only after successfully handling the commit. This does not make
 projection processing exactly-once. Verify or rewind existing projection
 positions if legacy polling may already have missed commits.
+
+## Derived SQL Server dialects
+
+A subclass of `MsSqlDialect` can opt in by passing
+`enableSafeCheckpointPolling: true` to the base constructor. A subclass that
+inherits the stock protocol needs no other change. Date/time type or conversion
+overrides are also allowed:
+
+```csharp
+public sealed class ApplicationSqlDialect()
+    : MsSqlDialect(useReadCommittedLockForCommitReads: false, enableSafeCheckpointPolling: true)
+{
+    public override System.Data.DbType GetDateTimeDbType() => System.Data.DbType.DateTime2;
+}
+```
+
+Qualification is conservative. Replacing SQL or transaction, statement, or
+paging behavior (including an explicit `ISqlDialect` implementation, or an
+override of `GetCheckpointKeysetQuery`) does not qualify, even if an override
+calls the base method. The provider cannot verify custom SQL keeps the
+writer registration, checkpoint ceiling, order, and scope. The check runs
+once when an opted-in dialect is constructed; it does not run per append or
+poll. Unqualified dialects keep their existing legacy paths, while requesting
+safe polling fails instead of silently using those paths.
 
 ## How it works
 
@@ -52,9 +76,10 @@ legacy locking-read option from #31 is not needed for this protocol.
   transactions. The provider rejects an ambient reader rather than exposing
   its own uncommitted writes. Ambient *writers* continue to use normal
   transaction enlistment; the gate follows the enlistment.
-- This qualification targets the built-in engine and `MsSqlDialect` on
-  SQL Server 2022 using the stock `Commits` layout. Custom engine or dialect
-  subclasses, other SQL engines, and Azure SQL are not qualified by this change.
+- This qualification targets the built-in engine, `MsSqlDialect`, and the
+  compatible subclasses described above on SQL Server 2022 using the stock
+  `Commits` layout. Custom engines, other SQL engines, and Azure SQL are not
+  qualified by this change.
 - No schema migration or new checkpoint column is required. Do not reuse a
   saved checkpoint across `Purge`, `Drop`, identity resets, or recovery that
   loses commits already seen by a poller.
