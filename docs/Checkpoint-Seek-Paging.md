@@ -5,11 +5,33 @@ next page with `CheckpointNumber > last returned checkpoint`, ordered by
 checkpoint. Bucket filters and inclusive upper bounds are carried across
 pages. `PageSize = 0` sends one ordered query with no page limit.
 
-This changes only checkpoint reads. Older custom dialects and statement
-implementations keep their existing offset SQL and behavior. Seek paging
+This changes only checkpoint reads. Seek paging
 does not make a late lower checkpoint visible before a higher one, does not
 provide snapshot isolation across pages, and does not restore already deleted
 commits. Ordered publication is tracked in [#72](https://github.com/NEventStore/NEventStore.Persistence.SQL/issues/72).
+
+## Upgrading a derived dialect
+
+**Breaking change:** subclasses of the built-in SQL Server, PostgreSQL, MySQL,
+Oracle, and SQLite dialects inherit keyset paging when they use the built-in
+statement path. The keyset path does not call the older virtual checkpoint SQL
+properties. If those overrides add a filter, join, or hint, either port that
+change to the new hook or keep offset paging explicitly:
+
+```csharp
+protected override string? GetCheckpointKeysetQuery(bool scoped, bool bounded, int pageSize)
+    => null;
+```
+
+Return `null` only for the shapes that need the old SQL, or call the base hook and
+adapt its keyset query. Custom SQL must return the same commit columns in the
+same order, seek after the active lower checkpoint parameter, retain the bucket
+filter and upper bound when requested, and order by checkpoint. Don't bind a
+limit for page size zero or use the offset parameter.
+
+Independent `ISqlDialect` implementations, subclasses that disable paging, and
+custom statement wrappers that don't use the built-in executor keep their
+existing paging behavior.
 
 ## Large catch-up comparison
 

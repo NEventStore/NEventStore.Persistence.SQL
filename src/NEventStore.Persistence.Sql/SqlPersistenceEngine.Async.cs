@@ -88,8 +88,9 @@ namespace NEventStore.Persistence.Sql
 		private Task ReadCheckpointPagesAsync(IDbStatement query, bool scoped, bool bounded,
 			IAsyncObserver<IDataRecord> observer, CancellationToken cancellationToken)
 		{
-			if (query is CommonDbStatement builtIn &&
-				CheckpointKeysetQuery.Create(_dialect, scoped, bounded, query.PageSize) is { } keyset)
+			// A custom statement wrapper must not receive keyset SQL through its offset executor.
+			if (query is CommonDbStatement builtIn && _dialect is CommonSqlDialect dialect &&
+				dialect.ResolveCheckpointKeysetQuery(scoped, bounded, query.PageSize) is { } keyset)
 				return builtIn.ExecuteCheckpointPagesAsync(keyset, AdvanceCheckpoint(bounded), observer, cancellationToken);
 
 			return query.ExecutePagedQueryAsync(GetOffsetCheckpointQuery(scoped, bounded), (_, _) => { }, observer, cancellationToken);

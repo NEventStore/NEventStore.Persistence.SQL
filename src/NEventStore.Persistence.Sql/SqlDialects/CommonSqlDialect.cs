@@ -168,6 +168,27 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		{
 			get { return "@ToCheckpointNumber"; }
 		}
+		/// <summary>Returns the SQL used to seek through a checkpoint result.</summary>
+		/// <param name="scoped">Whether the query includes the <see cref="BucketId"/> filter.</param>
+		/// <param name="bounded">Whether the query includes the inclusive <see cref="ToCheckpointNumber"/> bound.</param>
+		/// <param name="pageSize">The page size, or zero to read without a row limit.</param>
+		/// <returns>The keyset query, or <see langword="null"/> to use the existing offset query for this shape.</returns>
+		/// <remarks>
+		/// Built-in dialects and their subclasses use keyset paging by default. Override this method to
+		/// customize their keyset SQL, or return <see langword="null"/> to keep using legacy checkpoint
+		/// query overrides. Custom SQL must return the standard commit columns in their existing order,
+		/// seek strictly after <see cref="CheckpointNumber"/> (or <see cref="FromCheckpointNumber"/> when
+		/// bounded), and order by checkpoint. Preserve the requested scope and upper bound, use
+		/// <see cref="Limit"/> only when <paramref name="pageSize"/> is positive, and do not use
+		/// <see cref="Skip"/>.
+		/// </remarks>
+		protected virtual string? GetCheckpointKeysetQuery(bool scoped, bool bounded, int pageSize)
+			=> CheckpointKeysetQuery.CreateDefault(this, scoped, bounded, pageSize);
+
+		/// <summary>Dispatches to the dialect's checkpoint hook only when it supports paging.</summary>
+		internal string? ResolveCheckpointKeysetQuery(bool scoped, bool bounded, int pageSize)
+			=> CanPage ? GetCheckpointKeysetQuery(scoped, bounded, pageSize) : null;
+
 		/// <inheritdoc/>
 		public virtual string GetCommitsFromCheckpoint
 		{
