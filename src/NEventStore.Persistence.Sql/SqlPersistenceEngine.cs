@@ -376,11 +376,12 @@ namespace NEventStore.Persistence.Sql
 		}
 
 		/// <summary>Reads checkpoint pages without shifting the next page when an earlier row disappears.</summary>
-		/// <remarks>Custom dialects and statements keep their existing SQL and paging behavior.</remarks>
+		/// <remarks>Dialect opt-outs and separate statement wrappers keep their existing offset path.</remarks>
 		private IEnumerable<IDataRecord> ReadCheckpointPages(IDbStatement query, bool scoped, bool bounded)
 		{
-			if (query is CommonDbStatement builtIn &&
-				CheckpointKeysetQuery.Create(_dialect, scoped, bounded, query.PageSize) is { } keyset)
+			// A custom statement wrapper must not receive keyset SQL through its offset executor.
+			if (query is CommonDbStatement builtIn && _dialect is CommonSqlDialect dialect &&
+				dialect.ResolveCheckpointKeysetQuery(scoped, bounded, query.PageSize) is { } keyset)
 				return builtIn.ExecuteCheckpointPages(keyset, AdvanceCheckpoint(bounded));
 
 			return query.ExecutePagedQuery(GetOffsetCheckpointQuery(scoped, bounded), (_, _) => { });

@@ -5,15 +5,11 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 	{
 		/// <summary>Builds a checkpoint query with the dialect's native page limit, if requested.</summary>
 		/// <returns>The keyset SQL, or <see langword="null"/> to keep a custom dialect's virtual SQL.</returns>
-		internal static string? Create(ISqlDialect dialect, bool scoped, bool bounded, int pageSize)
+		internal static string? CreateDefault(CommonSqlDialect dialect, bool scoped, bool bounded, int pageSize)
 		{
-			var type = dialect.GetType();
-			bool sqlServer = type == typeof(MsSqlDialect) || type == typeof(MsSql2005Dialect);
-			bool oracle = type == typeof(OracleNativeDialect);
-			if (!sqlServer && !oracle &&
-				type != typeof(MySqlDialect) && type != typeof(PostgreSqlDialect) &&
-				type != typeof(PostgreNpgsql6Dialect) && type != typeof(SqliteDialect) &&
-				type != typeof(MicrosoftDataSqliteDialect))
+			// Inherit the provider's SQL family in subclasses; the virtual hook can still opt out.
+			if (dialect is not (MsSqlDialect or OracleNativeDialect or MySqlDialect
+				or PostgreSqlDialect or PostgreNpgsql6Dialect or SqliteDialect))
 				return null;
 
 			// Reuse the column order and predicates of the existing checkpoint queries, not their offset.
@@ -25,13 +21,13 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 				_ => CommonSqlStatements.GetCommitsFromCheckpoint
 			};
 			query = query.Substring(0, query.LastIndexOf("LIMIT ", StringComparison.Ordinal)).TrimEnd();
-			if (sqlServer)
+			if (dialect is MsSqlDialect sqlServer)
 			{
-				query = ((MsSqlDialect)dialect).AddReadCommittedLockToFromCommits(query);
+				query = sqlServer.AddReadCommittedLockToFromCommits(query);
 				return pageSize > 0 ? query.Insert("SELECT".Length, " TOP (@Limit)") : query;
 			}
 
-			if (oracle)
+			if (dialect is OracleNativeDialect)
 			{
 				query = query.Replace('@', ':');
 				// ROWNUM must limit the ordered inner rows; the outer order is explicit too.

@@ -15,11 +15,13 @@ public sealed class CheckpointPagingDeletionTests
 {
 	private const string Bucket = "paging";
 
-	[TestCase(false, false)]
-	[TestCase(false, true)]
-	[TestCase(true, false)]
-	[TestCase(true, true)]
-	public async Task Deleting_the_in_flight_first_page_does_not_skip_the_next_commit(bool useAsync, bool scoped)
+	[TestCase(false, false, false)]
+	[TestCase(false, true, false)]
+	[TestCase(true, false, false)]
+	[TestCase(true, true, false)]
+	[TestCase(false, false, true)]
+	[TestCase(true, true, true)]
+	public async Task Deleting_the_in_flight_first_page_does_not_skip_the_next_commit(bool useAsync, bool scoped, bool derived)
 	{
 		var directory = Path.Combine(Path.GetTempPath(), "neventstore-paging-" + Guid.NewGuid().ToString("N"));
 		Directory.CreateDirectory(directory);
@@ -35,7 +37,7 @@ public sealed class CheckpointPagingDeletionTests
 			command.CommandText = "PRAGMA journal_mode = WAL";
 			command.ExecuteScalar().Should().Be("wal");
 
-			using var engine = OpenEngine(settings, new MicrosoftDataSqliteDialect());
+			using var engine = OpenEngine(settings, derived ? new InheritedSqliteDialect() : new MicrosoftDataSqliteDialect());
 			engine.Initialize();
 			var first = engine.Commit("first".BuildAttempt(bucketId: Bucket))!.CheckpointToken;
 			var second = engine.Commit("second".BuildAttempt(bucketId: Bucket))!.CheckpointToken;
@@ -63,9 +65,11 @@ public sealed class CheckpointPagingDeletionTests
 		}
 	}
 
-	[TestCase(false)]
-	[TestCase(true)]
-	public async Task A_derived_dialect_keeps_its_custom_checkpoint_query(bool useAsync)
+	[TestCase(false, false)]
+	[TestCase(true, false)]
+	[TestCase(false, true)]
+	[TestCase(true, true)]
+	public async Task A_derived_dialect_can_customize_keyset_or_keep_the_legacy_override(bool useAsync, bool customKeyset)
 	{
 		var settings = new SqliteConnectionStringBuilder
 		{
@@ -76,14 +80,17 @@ public sealed class CheckpointPagingDeletionTests
 		};
 		using var keepDatabaseAlive = new SqliteConnection(settings.ConnectionString);
 		keepDatabaseAlive.Open();
-		using var engine = OpenEngine(settings, new CustomSqliteDialect());
+		using var engine = OpenEngine(settings, customKeyset ? new CustomKeysetDialect() : new LegacyCheckpointDialect());
 		engine.Initialize();
 		var first = engine.Commit("first".BuildAttempt(bucketId: Bucket))!.CheckpointToken;
-		engine.Commit("not returned by this dialect".BuildAttempt(bucketId: "hidden"));
+		var hidden = engine.Commit("hidden".BuildAttempt(bucketId: "hidden"))!.CheckpointToken;
 		var last = engine.Commit("last".BuildAttempt(bucketId: Bucket))!.CheckpointToken;
 
-		// With one row per page, the custom statement must still filter and continue correctly.
+		// Both custom statements must still filter and continue across one-row pages.
 		(await CheckpointPagingTests.ReadAsync(engine, 0, useAsync: useAsync)).Should().Equal(first, last);
+		// The keyset subclass opts out of only the bucket query and honors its legacy override there.
+		(await CheckpointPagingTests.ReadAsync(engine, 0, bucket: "hidden", useAsync: useAsync))
+			.Should().Equal(customKeyset ? Array.Empty<long>() : new[] { hidden });
 	}
 
 	private static IPersistStreams OpenEngine(SqliteConnectionStringBuilder settings, MicrosoftDataSqliteDialect dialect)
@@ -96,10 +103,25 @@ public sealed class CheckpointPagingDeletionTests
 			serializer, new DefaultEventSerializer(serializer), dialect, pageSize: 1).Build();
 	}
 
-	private sealed class CustomSqliteDialect : MicrosoftDataSqliteDialect
+	private sealed class InheritedSqliteDialect : MicrosoftDataSqliteDialect;
+
+	private sealed class LegacyCheckpointDialect : MicrosoftDataSqliteDialect
 	{
+		protected override string? GetCheckpointKeysetQuery(bool scoped, bool bounded, int pageSize) => null;
+
 		public override string GetCommitsFromCheckpoint => base.GetCommitsFromCheckpoint.Replace(
 			"CheckpointNumber > @CheckpointNumber", "CheckpointNumber > @CheckpointNumber AND BucketId <> 'hidden'");
+	}
+
+	private sealed class CustomKeysetDialect : MicrosoftDataSqliteDialect
+	{
+		protected override string? GetCheckpointKeysetQuery(bool scoped, bool bounded, int pageSize) => scoped
+			? null
+			: base.GetCheckpointKeysetQuery(scoped, bounded, pageSize)?.Replace(
+				"CheckpointNumber > @CheckpointNumber", "CheckpointNumber > @CheckpointNumber AND BucketId <> 'hidden'");
+
+		public override string GetCommitsFromBucketAndCheckpoint => base.GetCommitsFromBucketAndCheckpoint.Replace(
+			"BucketId = @BucketId", "BucketId = @BucketId AND BucketId <> 'hidden'");
 	}
 }
 #endif
