@@ -94,7 +94,7 @@ namespace NEventStore.Persistence.Sql
 		private void EnsureIndependentSafePolling()
 		{
 			if (!SupportsSafeCheckpointPolling)
-				throw new NotSupportedException("Safe checkpoint polling requires the built-in SQL Server engine and dialect with safe polling enabled.");
+				throw new NotSupportedException("Safe checkpoint polling requires the built-in SQL engine and an opted-in SQL Server dialect that inherits the stock checkpoint protocol.");
 
 			// An enlisted reader could otherwise publish its own uncommitted checkpoint.
 			if (Transaction.Current != null)
