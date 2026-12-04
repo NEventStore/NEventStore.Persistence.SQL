@@ -18,6 +18,7 @@ namespace NEventStore.Persistence.Sql
 			SqliteDialect { SupportsSafeCheckpointPolling: true } => SqliteDialect.ReadCheckpointCeiling,
 			PostgreSqlDialect { SupportsSafeCheckpointPolling: true } or
 				PostgreNpgsql6Dialect { SupportsSafeCheckpointPolling: true } => PostgreSqlCheckpointProtocol.ReadCheckpointCeiling,
+			MySqlDialect { SupportsSafeCheckpointPolling: true } => MySqlCheckpointProtocol.ReadCheckpointCeiling,
 			_ => null
 		};
 
@@ -32,6 +33,7 @@ namespace NEventStore.Persistence.Sql
 				{
 					SqliteDialect => "Safe SQLite polling requires the stock AUTOINCREMENT Commits table without custom triggers or temporary shadows, and read_uncommitted=OFF.",
 					PostgreSqlDialect or PostgreNpgsql6Dialect => "Safe PostgreSQL polling requires a primary with stock durable Commits and a BIGSERIAL sequence with CACHE 1, INCREMENT 1, and NO CYCLE.",
+					MySqlDialect => "Safe MySQL polling requires the stock InnoDB Commits AUTO_INCREMENT table and initialized InnoDB checkpoint gate.",
 					_ => "Safe polling did not return a checkpoint ceiling."
 				});
 			return value.ToLong();
@@ -54,14 +56,22 @@ namespace NEventStore.Persistence.Sql
 		{
 			EnsureIndependentSafePolling();
 			cancellationToken.ThrowIfCancellationRequested();
+			return _dialect is MySqlDialect
+				? ReadWithLocalCheckpointFenceAsync(afterCheckpoint, bucketId, observer, cancellationToken)
+				: ReadSafeCheckpointWindowAsync(afterCheckpoint, bucketId, observer, cancellationToken, null);
+		}
 
+		/// <summary>Streams a fixed asynchronous window, using a prefetched ceiling when supplied.</summary>
+		private Task ReadSafeCheckpointWindowAsync(long afterCheckpoint, string? bucketId, IAsyncObserver<ICommit> observer,
+			CancellationToken cancellationToken, long? capturedCeiling)
+		{
 			var adapter = BuildICommitAsyncObserverAdapter(observer, cancellationToken);
 			return ExecuteQueryAsync(async (statement, records, token) =>
 			{
 				long tip;
 				try
 				{
-					tip = InterpretCheckpointCeiling(await statement.ExecuteScalarAsync(SafeCheckpointCeilingSql!, token).ConfigureAwait(false));
+					tip = capturedCeiling ?? InterpretCheckpointCeiling(await statement.ExecuteScalarAsync(SafeCheckpointCeilingSql!, token).ConfigureAwait(false));
 				}
 				catch (SqlException error) when (token.IsCancellationRequested)
 				{
@@ -88,9 +98,14 @@ namespace NEventStore.Persistence.Sql
 		{
 			// A caller can create the enumerable outside a transaction and enumerate it inside one.
 			EnsureIndependentSafePolling();
+			// InnoDB needs a transaction for its locking read. Finish it before the pages open.
+			long? capturedCeiling = _dialect is MySqlDialect ? CaptureCheckpointFence() : null;
+			if (capturedCeiling <= afterCheckpoint)
+				yield break;
+
 			var commits = ExecuteQuery(statement =>
 			{
-				var tip = InterpretCheckpointCeiling(statement.ExecuteScalar(SafeCheckpointCeilingSql!));
+				var tip = capturedCeiling ?? InterpretCheckpointCeiling(statement.ExecuteScalar(SafeCheckpointCeilingSql!));
 				if (tip <= afterCheckpoint)
 				{
 					// No page enumerator will own these resources when the window is empty.
@@ -105,6 +120,64 @@ namespace NEventStore.Persistence.Sql
 
 			foreach (var commit in commits)
 				yield return commit;
+		}
+
+		/// <summary>Releases the local reader fence before opening an asynchronous data page.</summary>
+		private async Task ReadWithLocalCheckpointFenceAsync(long afterCheckpoint, string? bucketId,
+			IAsyncObserver<ICommit> observer, CancellationToken cancellationToken)
+		{
+			var tip = await CaptureCheckpointFenceAsync(cancellationToken).ConfigureAwait(false);
+			if (tip <= afterCheckpoint)
+			{
+				// A fenced idle poll needs no second connection for data pages.
+				await observer.OnCompletedAsync(cancellationToken).ConfigureAwait(false);
+				return;
+			}
+			await ReadSafeCheckpointWindowAsync(afterCheckpoint, bucketId, observer, cancellationToken, tip).ConfigureAwait(false);
+		}
+
+		/// <summary>Takes a local READ COMMITTED fence and commits it before returning the ceiling.</summary>
+		private long CaptureCheckpointFence()
+		{
+			ThrowWhenDisposed();
+			try
+			{
+				using var connection = _connectionFactory.Open();
+				using var transaction = connection.Current.BeginTransaction(System.Data.IsolationLevel.ReadCommitted);
+				using var statement = _dialect.BuildStatement(null, connection, transaction);
+				var tip = InterpretCheckpointCeiling(statement.ExecuteScalar(SafeCheckpointCeilingSql!));
+				transaction.Commit();
+				return tip;
+			}
+			catch (Exception error) when (error is not StorageException)
+			{
+				throw new StorageException(error.Message, error);
+			}
+		}
+
+		/// <summary>Captures a ceiling asynchronously and releases any acquired lock on cancellation.</summary>
+		private async Task<long> CaptureCheckpointFenceAsync(CancellationToken cancellationToken)
+		{
+			ThrowWhenDisposed();
+			try
+			{
+				using var connection = await _connectionFactory.OpenAsync(cancellationToken).ConfigureAwait(false);
+				using var transaction = connection.Current.BeginTransaction(System.Data.IsolationLevel.ReadCommitted);
+				using var statement = _dialect.BuildStatement(null, connection, transaction);
+				var tip = InterpretCheckpointCeiling(await statement.ExecuteScalarAsync(SafeCheckpointCeilingSql!, cancellationToken).ConfigureAwait(false));
+				cancellationToken.ThrowIfCancellationRequested();
+				transaction.Commit();
+				return tip;
+			}
+			catch (Exception error) when (cancellationToken.IsCancellationRequested)
+			{
+				// Some drivers report canceling a locking query with a provider exception.
+				throw new OperationCanceledException("Waiting for the checkpoint fence was canceled.", error, cancellationToken);
+			}
+			catch (Exception error) when (error is not StorageException)
+			{
+				throw new StorageException(error.Message, error);
+			}
 		}
 
 		/// <summary>Binds the exclusive resume position and fixed committed ceiling for every page.</summary>

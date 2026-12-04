@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add opt-in safe checkpoint polling on MySQL 8/InnoDB using a transaction-owned row lock and the existing checkpoint allocator. See [Safe checkpoint polling on MySQL/InnoDB](docs/MySql-Safe-Checkpoint-Polling.md) for initialization, coordinated rollout, and measured overhead.
+
 - Add opt-in safe checkpoint polling on PostgreSQL with transaction-owned advisory locks and qualified sequence allocation. See [Safe checkpoint polling on PostgreSQL](docs/PostgreSql-Safe-Checkpoint-Polling.md) for the all-writer cutover, sequence checks, and performance.
 
 - Add opt-in safe checkpoint polling on SQLite using the stock checkpoint allocator, without changing writes. See [Safe checkpoint polling on SQLite](docs/Sqlite-Safe-Checkpoint-Polling.md) for client configuration, schema qualification, and performance.
