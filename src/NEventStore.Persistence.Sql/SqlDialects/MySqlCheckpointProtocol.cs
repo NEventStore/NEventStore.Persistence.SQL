@@ -22,7 +22,8 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 
 		/// <summary>Locks the gate exclusively while obtaining a committed ceiling in an independent transaction.</summary>
 		internal const string ReadCheckpointCeiling = """
-			SELECT CASE WHEN VERSION() LIKE '8.%' AND VERSION() NOT LIKE '%MariaDB%'
+			-- MySQL 5.7 can reuse a deleted checkpoint after restart; do not assume future versions are qualified.
+			SELECT CASE WHEN (VERSION() LIKE '8.%' OR VERSION() LIKE '9.%') AND VERSION() NOT LIKE '%MariaDB%'
 				AND (SELECT COUNT(*) FROM information_schema.TABLES
 					WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB'
 						AND ((@@lower_case_table_names=0 AND BINARY TABLE_NAME IN ('Commits','NEventStoreCheckpointGate'))
