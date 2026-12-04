@@ -8,6 +8,24 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 	/// </summary>
 	public class PostgreSqlDialect : CommonSqlDialect
 	{
+		private readonly bool _enableSafeCheckpointPolling;
+
+		/// <summary>Creates a dialect with unchanged write and polling behavior.</summary>
+		public PostgreSqlDialect() : this(false)
+		{
+		}
+
+		/// <summary>Creates a dialect with optional transaction-owned checkpoint fencing.</summary>
+		/// <param name="enableSafeCheckpointPolling">Whether writers participate in the safe polling protocol.</param>
+		public PostgreSqlDialect(bool enableSafeCheckpointPolling)
+		{
+			_enableSafeCheckpointPolling = enableSafeCheckpointPolling;
+			SupportsSafeCheckpointPolling = enableSafeCheckpointPolling && HasStockCheckpointProtocol(typeof(PostgreSqlDialect));
+		}
+
+		/// <summary>Gets whether this dialect opted in and retains the stock checkpoint protocol.</summary>
+		internal bool SupportsSafeCheckpointPolling { get; }
+
 		/// <inheritdoc />
 		public override string InitializeStorage
 		{
@@ -16,7 +34,7 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		/// <inheritdoc />
 		public override string PersistCommit
 		{
-			get { return PostgreSqlStatements.PersistCommits; }
+			get { return _enableSafeCheckpointPolling ? PostgreSqlCheckpointProtocol.PersistCommit : PostgreSqlStatements.PersistCommits; }
 		}
 		/// <inheritdoc />
 		public override bool IsDuplicate(Exception exception)
@@ -32,6 +50,7 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 	public class PostgreNpgsql6Dialect : CommonSqlDialect
 	{
 		private readonly bool _npgsql6Timestamp;
+		private readonly bool _enableSafeCheckpointPolling;
 
 		/// <summary>
 		/// Create an instance of the PostgreSQL dialect
@@ -41,16 +60,26 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		/// - false: to disable the new behavior for the whole application (see the driver release notes) this should be done before using the database.
 		/// - true: enable the new behavior, you might need to migrate the data manually (see Npgsql release notes).
 		/// </param>
-		public PostgreNpgsql6Dialect(
-			bool npgsql6timestamp = true
-			)
+		public PostgreNpgsql6Dialect(bool npgsql6timestamp = true) : this(npgsql6timestamp, false)
+		{
+		}
+
+		/// <summary>Creates an Npgsql dialect with optional transaction-owned checkpoint fencing.</summary>
+		/// <param name="npgsql6timestamp">Whether to use PostgreSQL timestamp with time zone.</param>
+		/// <param name="enableSafeCheckpointPolling">Whether writers participate in the safe polling protocol.</param>
+		public PostgreNpgsql6Dialect(bool npgsql6timestamp, bool enableSafeCheckpointPolling)
 		{
 			_npgsql6Timestamp = npgsql6timestamp;
+			_enableSafeCheckpointPolling = enableSafeCheckpointPolling;
+			SupportsSafeCheckpointPolling = enableSafeCheckpointPolling && HasStockCheckpointProtocol(typeof(PostgreNpgsql6Dialect));
 			if (!_npgsql6Timestamp)
 			{
 				AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", true);
 			}
 		}
+		/// <summary>Gets whether this dialect opted in and retains the stock checkpoint protocol.</summary>
+		internal bool SupportsSafeCheckpointPolling { get; }
+
 		/// <inheritdoc />
 		public override string InitializeStorage
 		{
@@ -67,7 +96,7 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		/// <inheritdoc />
 		public override string PersistCommit
 		{
-			get { return PostgreSqlStatements.PersistCommits; }
+			get { return _enableSafeCheckpointPolling ? PostgreSqlCheckpointProtocol.PersistCommit : PostgreSqlStatements.PersistCommits; }
 		}
 		/// <inheritdoc />
 		public override bool IsDuplicate(Exception exception)

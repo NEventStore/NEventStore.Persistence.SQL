@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add opt-in safe checkpoint polling on PostgreSQL with transaction-owned advisory locks and qualified sequence allocation. See [Safe checkpoint polling on PostgreSQL](docs/PostgreSql-Safe-Checkpoint-Polling.md) for the all-writer cutover, sequence checks, and performance.
+
 - Add opt-in safe checkpoint polling on SQLite using the stock checkpoint allocator, without changing writes. See [Safe checkpoint polling on SQLite](docs/Sqlite-Safe-Checkpoint-Polling.md) for client configuration, schema qualification, and performance.
 
 - Add opt-in safe checkpoint polling for the built-in SQL Server provider ([#72](https://github.com/NEventStore/NEventStore.Persistence.SQL/issues/72), [#21](https://github.com/NEventStore/NEventStore.Persistence.SQL/issues/21)). It preserves numeric checkpoints and concurrent writes; a safe poll may wait for in-flight transactions before capturing its checkpoint boundary. See [Safe checkpoint polling on SQL Server](docs/SqlServer-Safe-Checkpoint-Polling.md) for rollout and limitations.
