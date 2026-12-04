@@ -19,8 +19,12 @@ namespace NEventStore.Persistence.Sql
 			PostgreSqlDialect { SupportsSafeCheckpointPolling: true } or
 				PostgreNpgsql6Dialect { SupportsSafeCheckpointPolling: true } => PostgreSqlCheckpointProtocol.ReadCheckpointCeiling,
 			MySqlDialect { SupportsSafeCheckpointPolling: true } => MySqlCheckpointProtocol.ReadCheckpointCeiling,
+			OracleNativeDialect { SupportsSafeCheckpointPolling: true } => OracleCheckpointProtocol.ReadCheckpointCeiling,
 			_ => null
 		};
+
+		/// <summary>Gets whether the fence must be committed separately before paging.</summary>
+		private bool UsesLocalCheckpointFence => _dialect is MySqlDialect or OracleNativeDialect;
 
 		/// <summary>Interprets a committed ceiling, rejecting invalid runtime configuration.</summary>
 		/// <param name="value">The ceiling returned by the qualified dialect query.</param>
@@ -34,6 +38,7 @@ namespace NEventStore.Persistence.Sql
 					SqliteDialect => "Safe SQLite polling requires the stock AUTOINCREMENT Commits table without custom triggers or temporary shadows, and read_uncommitted=OFF.",
 					PostgreSqlDialect or PostgreNpgsql6Dialect => "Safe PostgreSQL polling requires a primary with stock durable Commits and a BIGSERIAL sequence with CACHE 1, INCREMENT 1, and NO CYCLE.",
 					MySqlDialect => "Safe MySQL polling requires the stock InnoDB Commits AUTO_INCREMENT table and initialized InnoDB checkpoint gate.",
+					OracleNativeDialect => "Safe Oracle polling requires the owner schema, stock enabled checkpoint trigger, and an ORDER INCREMENT BY 1 NOCYCLE sequence.",
 					_ => "Safe polling did not return a checkpoint ceiling."
 				});
 			return value.ToLong();
@@ -56,7 +61,7 @@ namespace NEventStore.Persistence.Sql
 		{
 			EnsureIndependentSafePolling();
 			cancellationToken.ThrowIfCancellationRequested();
-			return _dialect is MySqlDialect
+			return UsesLocalCheckpointFence
 				? ReadWithLocalCheckpointFenceAsync(afterCheckpoint, bucketId, observer, cancellationToken)
 				: ReadSafeCheckpointWindowAsync(afterCheckpoint, bucketId, observer, cancellationToken, null);
 		}
@@ -98,8 +103,8 @@ namespace NEventStore.Persistence.Sql
 		{
 			// A caller can create the enumerable outside a transaction and enumerate it inside one.
 			EnsureIndependentSafePolling();
-			// InnoDB needs a transaction for its locking read. Finish it before the pages open.
-			long? capturedCeiling = _dialect is MySqlDialect ? CaptureCheckpointFence() : null;
+			// MySQL and Oracle use a local transaction for the fence. Finish it before the pages open.
+			long? capturedCeiling = UsesLocalCheckpointFence ? CaptureCheckpointFence() : null;
 			if (capturedCeiling <= afterCheckpoint)
 				yield break;
 
