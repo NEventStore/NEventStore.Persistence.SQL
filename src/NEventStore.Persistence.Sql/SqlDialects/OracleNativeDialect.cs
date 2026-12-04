@@ -11,6 +11,24 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 	public class OracleNativeDialect : CommonSqlDialect
 	{
 		private Action<IConnectionFactory, DbConnection, IDbStatement, byte[]>? _addPayloadParameter;
+		private readonly bool _enableSafeCheckpointPolling;
+
+		/// <summary>Creates a dialect with unchanged write and polling behavior.</summary>
+		public OracleNativeDialect() : this(false)
+		{
+		}
+
+		/// <summary>Creates a dialect with optional transaction-owned checkpoint fencing.</summary>
+		/// <param name="enableSafeCheckpointPolling">Whether writers participate in the safe polling protocol.</param>
+		public OracleNativeDialect(bool enableSafeCheckpointPolling)
+		{
+			_enableSafeCheckpointPolling = enableSafeCheckpointPolling;
+			SupportsSafeCheckpointPolling = enableSafeCheckpointPolling && UsesBuiltInCheckpointProtocol(typeof(OracleNativeDialect));
+		}
+
+		/// <summary>Gets whether this dialect opted in and retains the built-in checkpoint protocol.</summary>
+		internal bool SupportsSafeCheckpointPolling { get; }
+
 		/// <inheritdoc/>
 		public override string AppendSnapshotToCommit
 		{
@@ -109,7 +127,7 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		/// <inheritdoc/>
 		public override string InitializeStorage
 		{
-			get { return OracleNativeStatements.InitializeStorage; }
+			get { return _enableSafeCheckpointPolling ? OracleCheckpointProtocol.InitializeStorage : OracleNativeStatements.InitializeStorage; }
 		}
 		/// <inheritdoc/>
 		public override string Limit
@@ -119,7 +137,7 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		/// <inheritdoc/>
 		public override string PersistCommit
 		{
-			get { return OracleNativeStatements.PersistCommit; }
+			get { return _enableSafeCheckpointPolling ? OracleCheckpointProtocol.PersistCommit : OracleNativeStatements.PersistCommit; }
 		}
 		/// <inheritdoc/>
 		public override string PurgeStorage
@@ -134,7 +152,7 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		/// <inheritdoc/>
 		public override string Drop
 		{
-			get { return OracleNativeStatements.DropTables; }
+			get { return _enableSafeCheckpointPolling ? OracleCheckpointProtocol.DropStorage : OracleNativeStatements.DropTables; }
 		}
 		/// <inheritdoc/>
 		public override string Skip

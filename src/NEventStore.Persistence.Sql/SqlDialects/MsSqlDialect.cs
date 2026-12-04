@@ -13,7 +13,37 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		private const int UniqueIndexViolation = 2601;
 		private const int UniqueKeyViolation = 2627;
 		private readonly bool _useReadCommittedLockForCommitReads;
+		private readonly string? _safePersistCommit;
 
+		// Choose one database-wide resource so an unresolved commit in any bucket is fenced.
+		private const string CheckpointLockResource = "NEventStore:Commits:CheckpointWriter";
+		private static readonly string AcquireSharedWriterLock = AcquireCheckpointLock("Shared");
+
+		/// <summary>Captures a committed checkpoint ceiling after all participating writers finish.</summary>
+		/// <remarks>Release the fence before opening the paged reader or invoking any handler.</remarks>
+		internal static readonly string ReadCheckpointCeiling = AcquireCheckpointLock("Exclusive") + "\n" + $"""
+			DECLARE @checkpointCeiling bigint;
+			SELECT @checkpointCeiling = ISNULL(MAX(CheckpointNumber), CONVERT(bigint, 0)) FROM Commits;
+			EXEC @checkpointLockResult = sys.sp_releaseapplock
+			    @Resource = N'{CheckpointLockResource}', @LockOwner = N'Transaction',
+			    @DbPrincipal = N'public';
+			IF @checkpointLockResult < 0
+			    THROW 51073, 'Could not release the NEventStore checkpoint fence.', 1;
+			SELECT @checkpointCeiling;
+			""";
+
+		/// <summary>Gets the transaction-owned lock batch for a concurrent writer or a polling fence.</summary>
+		/// <param name="mode">The SQL Server application lock mode.</param>
+		/// <returns>A batch that aborts before the next statement if the lock cannot be acquired.</returns>
+		private static string AcquireCheckpointLock(string mode) => $"""
+			DECLARE @checkpointLockResult int;
+			EXEC @checkpointLockResult = sys.sp_getapplock
+			    @Resource = N'{CheckpointLockResource}',
+			    @LockMode = N'{mode}', @LockOwner = N'Transaction',
+			    @DbPrincipal = N'public';
+			IF @checkpointLockResult < 0
+			    THROW 51072, 'Could not acquire the NEventStore checkpoint lock.', 1;
+			""";
 		/// <summary>Initializes the dialect with unchanged database read semantics.</summary>
 		public MsSqlDialect() : this(false)
 		{
@@ -29,9 +59,32 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		/// a mitigation for legacy polling, not a guarantee of checkpoint publication order.
 		/// </remarks>
 		public MsSqlDialect(bool useReadCommittedLockForCommitReads)
+			: this(useReadCommittedLockForCommitReads, enableSafeCheckpointPolling: false)
+		{
+		}
+
+		/// <summary>Initializes the dialect with optional locking reads and checkpoint fencing.</summary>
+		/// <param name="useReadCommittedLockForCommitReads">Whether to request the legacy locking-read mitigation.</param>
+		/// <param name="enableSafeCheckpointPolling">Whether to register in-flight writes until commit or rollback for safe polling.</param>
+		/// <remarks>
+		/// Every writer targeting the same commits table must use the safe-polling configuration.
+		/// Derived dialects can opt in if they inherit the SQL, execution and paging hooks.
+		/// Date/time conversion and parameter type overrides are supported. This setting is
+		/// independent of the legacy locking-read mitigation.
+		/// </remarks>
+		public MsSqlDialect(bool useReadCommittedLockForCommitReads, bool enableSafeCheckpointPolling)
 		{
 			_useReadCommittedLockForCommitReads = useReadCommittedLockForCommitReads;
+			if (enableSafeCheckpointPolling)
+			{
+				// Shared registrations let writers overlap and keep the lock and insert in one round trip.
+				_safePersistCommit = AcquireSharedWriterLock + "\n" + MsSqlStatements.PersistCommits;
+				SupportsSafeCheckpointPolling = UsesBuiltInCheckpointProtocol(typeof(MsSqlDialect));
+			}
 		}
+
+		/// <summary>Gets whether safe polling is enabled with the qualified SQL Server protocol.</summary>
+		internal bool SupportsSafeCheckpointPolling { get; }
 
 		/// <inheritdoc/>
 		public override string InitializeStorage
@@ -61,7 +114,7 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		/// <inheritdoc/>
 		public override string PersistCommit
 		{
-			get { return MsSqlStatements.PersistCommits; }
+			get { return _safePersistCommit ?? MsSqlStatements.PersistCommits; }
 		}
 		/// <inheritdoc/>
 		public override string GetCommitsFromCheckpoint

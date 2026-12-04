@@ -1,0 +1,216 @@
+#if NUNIT
+using System.Transactions;
+using NEventStore.Persistence.AcceptanceTests;
+using NEventStore.Persistence.Sql;
+using NEventStore.Persistence.Sql.Tests;
+using NEventStore.Persistence.Sql.SqlDialects;
+using NEventStore.Serialization.Binary;
+using NUnit.Framework;
+using Oracle.ManagedDataAccess.Client;
+using Assert = NUnit.Framework.Assert;
+
+namespace NEventStore.Persistence.Oracle.Tests;
+
+[TestFixture]
+public sealed class SafeCheckpointPollingTests
+{
+	[TestCase(false)]
+	[TestCase(true)]
+	public Task Bucket_poller_resumes_without_delivering_other_buckets(bool useAsync) =>
+		WithUser((settings, _, _) => BucketPollingAssertions.StopAndResume(() => Open(settings, new DerivedDialect()), useAsync));
+
+	private const string Bucket = "checkpoint-test";
+	private static readonly DateTime CommitTime = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+	[TestCase(false, false)]
+	[TestCase(false, true)]
+	[TestCase(true, false)]
+	[TestCase(true, true)]
+	public async Task Waits_for_earlier_ambient_writer_without_serializing_writers(bool useAsync, bool rollback)
+	{
+		await WithUser(async (settings, admin, user) =>
+		{
+			using var reader = Open(settings, new DerivedDialect());
+			reader.Initialize();
+			var seed = await Write(reader, "seed", useAsync);
+			var safe = (ISafeCheckpointPolling)reader;
+			Assert.That(safe.SupportsSafeCheckpointPolling, Is.True);
+			Assert.That(seed, Is.GreaterThan(0), "the opt-in append returns the actual generated checkpoint");
+			var ready = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+			var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+			var held = Task.Run(async () =>
+			{
+				using var ambient = new TransactionScope(TransactionScopeOption.RequiresNew,
+					new TransactionOptions { IsolationLevel = IsolationLevel.ReadCommitted },
+					TransactionScopeAsyncFlowOption.Enabled);
+				using var writer = Open(settings, new DerivedDialect(), TransactionScopeOption.Required);
+				try
+				{
+					ready.TrySetResult(await Write(writer, "lower", useAsync));
+					if (await release.Task) ambient.Complete();
+				}
+				catch (Exception error) { ready.TrySetException(error); throw; }
+			});
+
+			Task<long[]>? poll = null;
+			long lower, higher;
+			string? bucket = useAsync ? Bucket : null;
+			try
+			{
+				Assert.That(await Task.WhenAny(ready.Task, Task.Delay(8000)), Is.SameAs(ready.Task));
+				lower = await ready.Task;
+				higher = await Write(reader, "higher", useAsync);
+				Assert.That(higher, Is.GreaterThan(lower));
+				Assert.That(reader.GetFrom(seed).Select(c => c.CheckpointToken), Is.EqualTo(new[] { higher }),
+					"the higher write committed while the lower transaction was open");
+
+				poll = Task.Run(() => Read(safe, seed, useAsync, bucket));
+				await AssertFenceWait(admin, user, poll);
+			}
+			finally
+			{
+				release.TrySetResult(!rollback);
+				await held;
+				if (poll != null) await poll;
+			}
+
+			Assert.That(await poll!, Is.EqualTo(rollback ? new[] { higher } : new[] { lower, higher }));
+			using var restarted = Open(settings, new DerivedDialect());
+			Assert.That(await Read((ISafeCheckpointPolling)restarted, rollback ? higher : lower, useAsync, bucket),
+				Is.EqualTo(rollback ? Array.Empty<long>() : new[] { higher }));
+		});
+	}
+
+	[Test]
+	public async Task Autocommit_writer_waits_before_allocating_and_returns_a_bigint_checkpoint()
+	{
+		await WithUser(async (settings, admin, user) =>
+		{
+			using var engine = Open(settings, new DerivedDialect());
+			engine.Initialize();
+			using var blocker = new OracleConnection(settings);
+			await blocker.OpenAsync();
+			await Scalar(blocker, "ALTER SEQUENCE Commit_CheckpointNumber RESTART START WITH 3000000000 NOCACHE");
+			using var transaction = blocker.BeginTransaction();
+			await Scalar(blocker, "LOCK TABLE NEventStoreCheckpointGate IN EXCLUSIVE MODE", transaction);
+			var pending = Task.Run(() => Write(engine, "waiting", true));
+			try
+			{
+				await AssertFenceWait(admin, user, pending);
+				Assert.That(Convert.ToInt64(await Scalar(blocker,
+					"SELECT LAST_NUMBER FROM USER_SEQUENCES WHERE SEQUENCE_NAME='COMMIT_CHECKPOINTNUMBER'", transaction)),
+					Is.EqualTo(3000000000L));
+			}
+			finally
+			{
+				transaction.Rollback();
+				await pending;
+			}
+			Assert.That(await pending, Is.EqualTo(3000000000L));
+		});
+	}
+
+	[Test]
+	public async Task Existing_store_requires_ordered_sequence_and_the_built_in_trigger_enabled()
+	{
+		await WithUser(async (settings, _, _) =>
+		{
+			using var legacy = Open(settings, new OracleNativeDialect());
+			legacy.Initialize();
+			await Write(legacy, "legacy", true);
+			var seed = legacy.GetFrom(0).Single().CheckpointToken;
+
+			using var engine = Open(settings, new DerivedDialect());
+			engine.Initialize();
+			var safe = (ISafeCheckpointPolling)engine;
+			var error = await Assert.ThrowsAsync<StorageException>(() => Read(safe, 0, true, Bucket));
+			Assert.That(error!.Message, Does.Contain("ORDER"));
+
+			using var owner = new OracleConnection(settings);
+			await owner.OpenAsync();
+			await Scalar(owner, "ALTER SEQUENCE Commit_CheckpointNumber ORDER");
+			Assert.That(await Read(safe, 0, true, Bucket), Is.EqualTo(new[] { seed }));
+			await Scalar(owner, "ALTER TRIGGER Commit_CheckpointNumber_Trig DISABLE");
+			await Assert.ThrowsAsync<StorageException>(() => Read(safe, 0, true, Bucket));
+		});
+	}
+
+	private static async Task AssertFenceWait(OracleConnection admin, string user, Task pending)
+	{
+		var until = DateTime.UtcNow.AddSeconds(8);
+		while (DateTime.UtcNow < until && !pending.IsCompleted)
+		{
+			if (Convert.ToInt64(await Scalar(admin, $"""
+				SELECT COUNT(*) FROM V$LOCK l JOIN DBA_OBJECTS o ON o.OBJECT_ID=l.ID1
+				WHERE l.TYPE='TM' AND l.REQUEST>0 AND o.OWNER='{user}'
+				    AND o.OBJECT_NAME='NEVENTSTORECHECKPOINTGATE'
+				""")) > 0) return;
+			await Task.Delay(25);
+		}
+		Assert.Fail("the operation must be waiting on the same Oracle checkpoint gate");
+	}
+
+	private static async Task<long[]> Read(ISafeCheckpointPolling safe, long after, bool useAsync, string? bucket)
+	{
+		if (!useAsync)
+			return safe.ReadForPolling(after, bucket).Select(c => c.CheckpointToken).ToArray();
+		var results = new List<long>();
+		await safe.ReadForPollingAsync(after, bucket, new LambdaAsyncObserver<ICommit>((commit, _) =>
+		{
+			results.Add(commit.CheckpointToken);
+			return Task.FromResult(true);
+		}, (error, _) => Task.FromException(error)));
+		return results.ToArray();
+	}
+
+	private static async Task<long> Write(IPersistStreams engine, string stream, bool useAsync)
+	{
+		var attempt = stream.BuildAttempt(CommitTime, Bucket);
+		return (useAsync ? await engine.CommitAsync(attempt, CancellationToken.None) : engine.Commit(attempt))!.CheckpointToken;
+	}
+
+	private static IPersistStreams Open(string settings, OracleNativeDialect dialect, TransactionScopeOption? scope = null)
+	{
+#if NET8_0_OR_GREATER
+		AppContext.SetSwitch("System.Runtime.Serialization.EnableUnsafeBinaryFormatterSerialization", true);
+#endif
+		var serializer = new BinarySerializer();
+		return new SqlPersistenceFactory(new NetStandardConnectionFactory(OracleClientFactory.Instance, settings),
+			serializer, new DefaultEventSerializer(serializer), dialect, scopeOption: scope, pageSize: 1).Build();
+	}
+
+	private static async Task WithUser(Func<string, OracleConnection, string, Task> test)
+	{
+		var settings = new OracleConnectionStringBuilder(
+			Environment.GetEnvironmentVariable("NEventStore.Oracle")
+			?? throw new InvalidOperationException("Set NEventStore.Oracle to a disposable Oracle instance."))
+		{
+			Pooling = false
+		};
+		using var admin = new OracleConnection(settings.ConnectionString);
+		await admin.OpenAsync();
+		string prefix = Convert.ToString(await Scalar(admin, "SELECT SYS_CONTEXT('USERENV','CON_NAME') FROM dual")) == "CDB$ROOT"
+			? "C##" : "";
+		string user = prefix + "NES_SAFE_" + Guid.NewGuid().ToString("N").Substring(0, 12).ToUpperInvariant();
+		string password = "NesSafe9_" + Guid.NewGuid().ToString("N").Substring(0, 12);
+		await Scalar(admin, $"CREATE USER {user} IDENTIFIED BY \"{password}\" QUOTA UNLIMITED ON USERS");
+		try
+		{
+			await Scalar(admin, $"GRANT CREATE SESSION, CREATE TABLE, CREATE SEQUENCE, CREATE TRIGGER TO {user}");
+			settings.UserID = user;
+			settings.Password = password;
+			settings["Enlist"] = "true";
+			await test(settings.ConnectionString, admin, user);
+		}
+		finally { await Scalar(admin, "DROP USER " + user + " CASCADE"); }
+	}
+
+	private static async Task<object?> Scalar(OracleConnection connection, string sql, OracleTransaction? transaction = null)
+	{
+		using var command = new OracleCommand(sql, connection) { Transaction = transaction, CommandTimeout = 12 };
+		return await command.ExecuteScalarAsync();
+	}
+
+	private sealed class DerivedDialect() : OracleNativeDialect(enableSafeCheckpointPolling: true);
+}
+#endif

@@ -11,7 +11,7 @@ namespace NEventStore.Persistence.Sql
 	/// <summary>
 	/// Represents a persistence engine that stores and retrieves events from a SQL database.
 	/// </summary>
-	public partial class SqlPersistenceEngine : IPersistStreams
+	public partial class SqlPersistenceEngine : IPersistStreams, ISafeCheckpointPolling
 	{
 		private static readonly ILogger Logger = LogFactory.BuildLogger(typeof(SqlPersistenceEngine));
 		private static readonly DateTime EpochTime = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -482,10 +482,14 @@ namespace NEventStore.Persistence.Sql
 		/// </summary>
 		/// <exception cref="StorageException"></exception>
 		protected virtual IEnumerable<T> ExecuteQuery<T>(Func<IDbStatement, IEnumerable<T>> query)
+			=> ExecuteQuery(query, independentRead: false);
+
+		/// <summary>Opens a committed query without creating an ambient scope for safe polling.</summary>
+		private IEnumerable<T> ExecuteQuery<T>(Func<IDbStatement, IEnumerable<T>> query, bool independentRead)
 		{
 			ThrowWhenDisposed();
 
-			TransactionScope? scope = OpenQueryScope();
+			TransactionScope? scope = independentRead ? null : OpenQueryScope();
 			ConnectionScope? connection = null;
 			DbTransaction? transaction = null;
 			IDbStatement? statement = null;

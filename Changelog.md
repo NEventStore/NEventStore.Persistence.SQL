@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Add opt-in safe checkpoint polling on Oracle XE using a transaction-owned table gate and an ordered sequence. See [Safe checkpoint polling on Oracle](docs/Oracle-Safe-Checkpoint-Polling.md) for the existing-store sequence change, rollout, and transaction costs.
+
+- Add opt-in safe checkpoint polling on MySQL 8.x and 9.x/InnoDB using a transaction-owned row lock and the existing checkpoint allocator. See [Safe checkpoint polling on MySQL/InnoDB](docs/MySql-Safe-Checkpoint-Polling.md) for initialization, coordinated rollout, and measured overhead.
+
+- Add opt-in safe checkpoint polling on PostgreSQL with transaction-owned advisory locks and qualified sequence allocation. See [Safe checkpoint polling on PostgreSQL](docs/PostgreSql-Safe-Checkpoint-Polling.md) for the all-writer cutover, sequence checks, and performance.
+
+- Add opt-in safe checkpoint polling on SQLite using the built-in checkpoint allocator, without changing writes. See [Safe checkpoint polling on SQLite](docs/Sqlite-Safe-Checkpoint-Polling.md) for client configuration, schema qualification, and performance.
+
+- Add opt-in safe checkpoint polling for the built-in SQL Server provider ([#72](https://github.com/NEventStore/NEventStore.Persistence.SQL/issues/72), [#21](https://github.com/NEventStore/NEventStore.Persistence.SQL/issues/21)). It preserves numeric checkpoints and concurrent writes; a safe poll may wait for in-flight transactions before capturing its checkpoint boundary. See [Safe checkpoint polling on SQL Server](docs/SqlServer-Safe-Checkpoint-Polling.md) for rollout and limitations.
+
 - Use ordered keyset paging for checkpoint reads on SQL Server, PostgreSQL, MySQL, Oracle, and SQLite. A deletion before the next page no longer shifts it, and zero page size reads without a page limit. Keep the existing behavior for non-checkpoint reads. No schema change. [#63](https://github.com/NEventStore/NEventStore.Persistence.SQL/issues/63)
 
 - Add an opt-in SQL Server and Azure SQL mitigation for commit readers under `READ_COMMITTED_SNAPSHOT`. Choose `WithDialect(new MsSqlDialect(useReadCommittedLockForCommitReads: true))` to request locking for open-ended and bounded checkpoint reads, date-based reads, and stream revision reads. These reads can wait for an uncommitted insert; this does not guarantee checkpoint publication order. Default behavior, write and snapshot queries, and the schema are unchanged. [#31](https://github.com/NEventStore/NEventStore.Persistence.SQL/issues/31)

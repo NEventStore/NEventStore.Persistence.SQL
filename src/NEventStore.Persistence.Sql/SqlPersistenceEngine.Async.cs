@@ -392,14 +392,22 @@ namespace NEventStore.Persistence.Sql
 		/// Executes a query against the database.
 		/// </summary>
 		/// <exception cref="StorageException"></exception>
-		protected virtual async Task ExecuteQueryAsync(
+		protected virtual Task ExecuteQueryAsync(
 			Func<IDbStatement, IAsyncObserver<IDataRecord>, CancellationToken, Task> query,
 			IAsyncObserver<IDataRecord> asyncObserver,
 			CancellationToken cancellationToken)
+			=> ExecuteQueryAsync(query, asyncObserver, cancellationToken, independentRead: false);
+
+		/// <summary>Runs a committed asynchronous query without creating an ambient scope for safe polling.</summary>
+		private async Task ExecuteQueryAsync(
+			Func<IDbStatement, IAsyncObserver<IDataRecord>, CancellationToken, Task> query,
+			IAsyncObserver<IDataRecord> asyncObserver,
+			CancellationToken cancellationToken,
+			bool independentRead)
 		{
 			ThrowWhenDisposed();
 
-			using (var scope = OpenQueryScope())
+			using (var scope = independentRead ? null : OpenQueryScope())
 			using (var connection = await _connectionFactory.OpenAsync(cancellationToken).ConfigureAwait(false))
 			using (var transaction = _dialect.OpenTransaction(connection.Current))
 			using (IDbStatement statement = _dialect.BuildStatement(scope, connection, transaction))
@@ -417,6 +425,11 @@ namespace NEventStore.Persistence.Sql
 					transaction?.Commit();
 
 					scope?.Complete();
+				}
+				catch (OperationCanceledException) when (independentRead && cancellationToken.IsCancellationRequested)
+				{
+					// Let safe polling stop cleanly; disposal rolls back any held polling fence.
+					throw;
 				}
 				catch (Exception e)
 				{

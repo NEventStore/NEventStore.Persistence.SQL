@@ -185,6 +185,36 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		protected virtual string? GetCheckpointKeysetQuery(bool scoped, bool bounded, int pageSize)
 			=> CheckpointKeysetQuery.CreateDefault(this, scoped, bounded, pageSize);
 
+		/// <summary>Checks that the dialect uses the built-in checkpoint protocol, even when it is a subclass.</summary>
+		/// <param name="builtInDialect">The built-in dialect whose protocol is qualified.</param>
+		/// <returns>Whether both the writer registration and the safe reader retain built-in behavior.</returns>
+		private protected bool UsesBuiltInCheckpointProtocol(Type builtInDialect)
+		{
+			var type = GetType();
+			if (type == builtInDialect)
+				return true;
+
+			// Check the effective interface targets, not just virtual overrides: a subclass can
+			// explicitly reimplement ISqlDialect and bypass the built-in insert or statement.
+			var builtInMap = builtInDialect.GetInterfaceMap(typeof(ISqlDialect));
+			var derived = type.GetInterfaceMap(typeof(ISqlDialect));
+			for (int i = 0; i < derived.InterfaceMethods.Length; i++)
+			{
+				var member = derived.InterfaceMethods[i];
+				if (member.Name is nameof(ToDateTime) or nameof(GetDateTimeDbType))
+					continue;
+
+				int builtInIndex = Array.IndexOf(builtInMap.InterfaceMethods, member);
+				if (!derived.TargetMethods[i].MethodHandle.Equals(builtInMap.TargetMethods[builtInIndex].MethodHandle))
+					return false;
+			}
+
+			// The protected seek hook is not on the interface. An override can drop the
+			// ceiling or fall back to offset paging, so it cannot claim safe polling.
+			return ((Func<bool, bool, int, string?>)GetCheckpointKeysetQuery).Method.DeclaringType
+				== typeof(CommonSqlDialect);
+		}
+
 		/// <summary>Dispatches to the dialect's checkpoint hook only when it supports paging.</summary>
 		internal string? ResolveCheckpointKeysetQuery(bool scoped, bool bounded, int pageSize)
 			=> CanPage ? GetCheckpointKeysetQuery(scoped, bounded, pageSize) : null;
