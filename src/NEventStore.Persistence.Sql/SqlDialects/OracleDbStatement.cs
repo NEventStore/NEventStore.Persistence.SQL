@@ -37,6 +37,66 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		}
 
 		/// <inheritdoc/>
+		public override object ExecuteScalar(string commandText)
+		{
+			if (!OracleCheckpointProtocol.ReturnsCheckpoint(commandText))
+				return base.ExecuteScalar(commandText);
+
+			try
+			{
+				using var command = BuildCheckpointCommand(commandText, out var checkpoint);
+				command.ExecuteNonQuery();
+				return checkpoint.Value ?? DBNull.Value;
+			}
+			catch (Exception error) when (Dialect.IsDuplicate(error))
+			{
+				throw new UniqueKeyViolationException(error.Message, error);
+			}
+		}
+
+		/// <inheritdoc/>
+		public override async Task<object> ExecuteScalarAsync(string commandText, CancellationToken cancellationToken)
+		{
+			if (!OracleCheckpointProtocol.ReturnsCheckpoint(commandText))
+				return await base.ExecuteScalarAsync(commandText, cancellationToken).ConfigureAwait(false);
+
+			try
+			{
+				using var command = BuildCheckpointCommand(commandText, out var checkpoint);
+				await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+				return checkpoint.Value ?? DBNull.Value;
+			}
+			catch (Exception error) when (Dialect.IsDuplicate(error))
+			{
+				throw new UniqueKeyViolationException(error.Message, error);
+			}
+		}
+
+		/// <summary>Binds the 64-bit checkpoint returned by the opted-in PL/SQL batch.</summary>
+		/// <param name="commandText">The writer or fence PL/SQL block.</param>
+		/// <param name="checkpoint">The output parameter populated by the block.</param>
+		/// <returns>The configured command, owned by the caller.</returns>
+		private DbCommand BuildCheckpointCommand(string commandText, out DbParameter checkpoint)
+		{
+			var command = BuildCommand(commandText);
+			try
+			{
+				// A PL/SQL block has no scalar result set; ODP.NET returns the output as a .NET Int64.
+				checkpoint = command.CreateParameter();
+				checkpoint.ParameterName = "SafeCheckpointNumber";
+				checkpoint.DbType = DbType.Int64;
+				checkpoint.Direction = ParameterDirection.Output;
+				command.Parameters.Add(checkpoint);
+				return command;
+			}
+			catch
+			{
+				command.Dispose();
+				throw;
+			}
+		}
+
+		/// <inheritdoc/>
 		public override int ExecuteNonQuery(string commandText)
 		{
 			try
