@@ -9,7 +9,26 @@ namespace NEventStore.Persistence.Sql
 	{
 		/// <inheritdoc/>
 		public bool SupportsSafeCheckpointPolling =>
-			GetType() == typeof(SqlPersistenceEngine) && _dialect is MsSqlDialect { SupportsSafeCheckpointPolling: true };
+			GetType() == typeof(SqlPersistenceEngine) && SafeCheckpointCeilingSql is not null;
+
+		/// <summary>Selects the ceiling query for an opted-in, qualified dialect.</summary>
+		private string? SafeCheckpointCeilingSql => _dialect switch
+		{
+			MsSqlDialect { SupportsSafeCheckpointPolling: true } => MsSqlDialect.ReadCheckpointCeiling,
+			SqliteDialect { SupportsSafeCheckpointPolling: true } => SqliteDialect.ReadCheckpointCeiling,
+			_ => null
+		};
+
+		/// <summary>Interprets a committed ceiling, rejecting invalid runtime configuration.</summary>
+		/// <param name="value">The ceiling returned by the qualified dialect query.</param>
+		/// <returns>The largest published checkpoint in the database, or zero when empty.</returns>
+		private static long InterpretCheckpointCeiling(object? value)
+		{
+			// A SQLite scalar yields NULL instead of a ceiling for an unsafe schema or reader.
+			if (value is null or DBNull)
+				throw new InvalidOperationException("Safe SQLite polling requires the stock AUTOINCREMENT Commits table without custom triggers or temporary shadows, and read_uncommitted=OFF.");
+			return value.ToLong();
+		}
 
 		/// <inheritdoc/>
 		/// <exception cref="NotSupportedException">This engine does not have the qualified writer protocol enabled.</exception>
@@ -35,7 +54,7 @@ namespace NEventStore.Persistence.Sql
 				long tip;
 				try
 				{
-					tip = (await statement.ExecuteScalarAsync(MsSqlDialect.ReadCheckpointCeiling, token).ConfigureAwait(false)).ToLong();
+					tip = InterpretCheckpointCeiling(await statement.ExecuteScalarAsync(SafeCheckpointCeilingSql!, token).ConfigureAwait(false));
 				}
 				catch (SqlException error) when (token.IsCancellationRequested)
 				{
@@ -64,7 +83,7 @@ namespace NEventStore.Persistence.Sql
 			EnsureIndependentSafePolling();
 			var commits = ExecuteQuery(statement =>
 			{
-				var tip = statement.ExecuteScalar(MsSqlDialect.ReadCheckpointCeiling).ToLong();
+				var tip = InterpretCheckpointCeiling(statement.ExecuteScalar(SafeCheckpointCeilingSql!));
 				if (tip <= afterCheckpoint)
 				{
 					// No page enumerator will own these resources when the window is empty.
@@ -94,7 +113,7 @@ namespace NEventStore.Persistence.Sql
 		private void EnsureIndependentSafePolling()
 		{
 			if (!SupportsSafeCheckpointPolling)
-				throw new NotSupportedException("Safe checkpoint polling requires the built-in SQL engine and an opted-in SQL Server dialect that inherits the stock checkpoint protocol.");
+				throw new NotSupportedException("Safe checkpoint polling requires the built-in SQL engine and an opted-in dialect that inherits a qualified checkpoint protocol.");
 
 			// An enlisted reader could otherwise publish its own uncommitted checkpoint.
 			if (Transaction.Current != null)

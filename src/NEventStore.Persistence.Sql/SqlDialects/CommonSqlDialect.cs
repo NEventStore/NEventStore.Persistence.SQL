@@ -185,6 +185,36 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		protected virtual string? GetCheckpointKeysetQuery(bool scoped, bool bounded, int pageSize)
 			=> CheckpointKeysetQuery.CreateDefault(this, scoped, bounded, pageSize);
 
+		/// <summary>Checks that a derived dialect still dispatches to the qualified implementation.</summary>
+		/// <param name="stockDialect">The built-in dialect whose protocol is qualified.</param>
+		/// <returns>Whether both the writer registration and the safe reader retain stock behavior.</returns>
+		private protected bool HasStockCheckpointProtocol(Type stockDialect)
+		{
+			var type = GetType();
+			if (type == stockDialect)
+				return true;
+
+			// Check the effective interface targets, not just virtual overrides: a subclass can
+			// explicitly reimplement ISqlDialect and bypass the stock insert or statement.
+			var stock = stockDialect.GetInterfaceMap(typeof(ISqlDialect));
+			var derived = type.GetInterfaceMap(typeof(ISqlDialect));
+			for (int i = 0; i < derived.InterfaceMethods.Length; i++)
+			{
+				var member = derived.InterfaceMethods[i];
+				if (member.Name is nameof(ToDateTime) or nameof(GetDateTimeDbType))
+					continue;
+
+				int stockIndex = Array.IndexOf(stock.InterfaceMethods, member);
+				if (!derived.TargetMethods[i].MethodHandle.Equals(stock.TargetMethods[stockIndex].MethodHandle))
+					return false;
+			}
+
+			// The protected seek hook is not on the interface. An override can drop the
+			// ceiling or fall back to offset paging, so it cannot claim safe polling.
+			return ((Func<bool, bool, int, string?>)GetCheckpointKeysetQuery).Method.DeclaringType
+				== typeof(CommonSqlDialect);
+		}
+
 		/// <summary>Dispatches to the dialect's checkpoint hook only when it supports paging.</summary>
 		internal string? ResolveCheckpointKeysetQuery(bool scoped, bool bounded, int pageSize)
 			=> CanPage ? GetCheckpointKeysetQuery(scoped, bounded, pageSize) : null;
