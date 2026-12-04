@@ -79,41 +79,12 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 			{
 				// Shared registrations let writers overlap and keep the lock and insert in one round trip.
 				_safePersistCommit = AcquireSharedWriterLock + "\n" + MsSqlStatements.PersistCommits;
-				SupportsSafeCheckpointPolling = HasStockCheckpointProtocol();
+				SupportsSafeCheckpointPolling = HasStockCheckpointProtocol(typeof(MsSqlDialect));
 			}
 		}
 
 		/// <summary>Gets whether safe polling is enabled with the qualified SQL Server protocol.</summary>
 		internal bool SupportsSafeCheckpointPolling { get; }
-
-		/// <summary>Checks that a derived dialect still dispatches to the qualified implementation.</summary>
-		/// <returns>Whether both the writer registration and the safe reader retain stock behavior.</returns>
-		private bool HasStockCheckpointProtocol()
-		{
-			var type = GetType();
-			if (type == typeof(MsSqlDialect))
-				return true;
-
-			// Check the effective interface targets, not just virtual overrides: a subclass can
-			// explicitly reimplement ISqlDialect and bypass the stock insert or statement.
-			var stock = typeof(MsSqlDialect).GetInterfaceMap(typeof(ISqlDialect));
-			var derived = type.GetInterfaceMap(typeof(ISqlDialect));
-			for (int i = 0; i < derived.InterfaceMethods.Length; i++)
-			{
-				var member = derived.InterfaceMethods[i];
-				if (member.Name is nameof(ToDateTime) or nameof(GetDateTimeDbType))
-					continue;
-
-				int stockIndex = Array.IndexOf(stock.InterfaceMethods, member);
-				if (!derived.TargetMethods[i].MethodHandle.Equals(stock.TargetMethods[stockIndex].MethodHandle))
-					return false;
-			}
-
-			// The protected seek hook is not on the interface. An override can drop the
-			// ceiling or fall back to offset paging, so it cannot claim safe polling.
-			return ((Func<bool, bool, int, string?>)GetCheckpointKeysetQuery).Method.DeclaringType
-				== typeof(CommonSqlDialect);
-		}
 
 		/// <inheritdoc/>
 		public override string InitializeStorage
