@@ -9,15 +9,44 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 	public class MySqlDialect : CommonSqlDialect
 	{
 		private const int UniqueKeyViolation = 1062;
+		private readonly bool _enableSafeCheckpointPolling;
+
+		/// <summary>Creates a dialect with unchanged write and polling behavior.</summary>
+		public MySqlDialect() : this(false)
+		{
+		}
+
+		/// <summary>Creates a MySQL dialect with optional transaction-owned checkpoint fencing.</summary>
+		/// <param name="enableSafeCheckpointPolling">Whether writers participate in the safe polling protocol.</param>
+		public MySqlDialect(bool enableSafeCheckpointPolling)
+		{
+			_enableSafeCheckpointPolling = enableSafeCheckpointPolling;
+			SupportsSafeCheckpointPolling = enableSafeCheckpointPolling && HasStockCheckpointProtocol(typeof(MySqlDialect));
+		}
+
+		/// <summary>Gets whether this dialect opted in and retains the stock checkpoint protocol.</summary>
+		internal bool SupportsSafeCheckpointPolling { get; }
+
 		/// <inheritdoc/>
 		public override string InitializeStorage
 		{
-			get { return MySqlStatements.InitializeStorage; }
+			get
+			{
+				// Add the gate even on an already-initialized database, before existing index checks.
+				return _enableSafeCheckpointPolling
+					? MySqlCheckpointProtocol.InitializeGate + "\n" + MySqlStatements.InitializeStorage
+					: MySqlStatements.InitializeStorage;
+			}
 		}
+
+		/// <inheritdoc/>
+		public override string Drop => _enableSafeCheckpointPolling
+			? base.Drop + "\nDROP TABLE IF EXISTS NEventStoreCheckpointGate;"
+			: base.Drop;
 		/// <inheritdoc/>
 		public override string PersistCommit
 		{
-			get { return MySqlStatements.PersistCommit; }
+			get { return _enableSafeCheckpointPolling ? MySqlCheckpointProtocol.PersistCommit : MySqlStatements.PersistCommit; }
 		}
 		/// <inheritdoc/>
 		public override string AppendSnapshotToCommit
