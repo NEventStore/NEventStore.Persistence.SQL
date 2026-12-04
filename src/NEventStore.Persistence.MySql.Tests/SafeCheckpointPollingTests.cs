@@ -3,6 +3,7 @@ using System.Transactions;
 using MySql.Data.MySqlClient;
 using NEventStore.Persistence.AcceptanceTests;
 using NEventStore.Persistence.Sql;
+using NEventStore.Persistence.Sql.Tests;
 using NEventStore.Persistence.Sql.SqlDialects;
 using NEventStore.Serialization.Binary;
 using NUnit.Framework;
@@ -13,6 +14,11 @@ namespace NEventStore.Persistence.MySql.Tests;
 [TestFixture]
 public sealed class SafeCheckpointPollingTests
 {
+	[TestCase(false)]
+	[TestCase(true)]
+	public Task Bucket_poller_resumes_without_delivering_other_buckets(bool useAsync) =>
+		WithDatabase(settings => BucketPollingAssertions.StopAndResume(() => Open(settings, new DerivedDialect()), useAsync));
+
 	private const string Bucket = "checkpoint-test";
 	private static readonly DateTime CommitTime = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 

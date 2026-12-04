@@ -3,6 +3,7 @@ using System.Data.Common;
 using Microsoft.Data.Sqlite;
 using NEventStore.Persistence.AcceptanceTests;
 using NEventStore.Persistence.Sql;
+using NEventStore.Persistence.Sql.Tests;
 using NEventStore.Persistence.Sql.SqlDialects;
 using NEventStore.Serialization.Binary;
 using NUnit.Framework;
@@ -13,6 +14,14 @@ namespace NEventStore.Persistence.Sqlite.Tests;
 [TestFixture]
 public sealed class SafeCheckpointPollingTests
 {
+	[TestCase(true, false)]
+	[TestCase(true, true)]
+	[TestCase(false, false)]
+	[TestCase(false, true)]
+	public Task Bucket_poller_resumes_without_delivering_other_buckets(bool microsoft, bool useAsync) =>
+		WithDatabase(microsoft, true, (factory, settings, _) =>
+			BucketPollingAssertions.StopAndResume(() => Open(factory, settings, microsoft, true), useAsync));
+
 	[TestCase(true, true, false, false)]
 	[TestCase(true, true, true, true)]
 	[TestCase(true, false, false, true)]
