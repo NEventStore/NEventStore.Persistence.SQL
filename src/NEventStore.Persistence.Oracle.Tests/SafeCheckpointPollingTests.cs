@@ -105,7 +105,7 @@ public sealed class SafeCheckpointPollingTests
 	}
 
 	[Test]
-	public async Task Existing_store_requires_ordered_sequence_and_a_stock_enabled_trigger()
+	public async Task Existing_store_requires_ordered_sequence_and_the_built_in_trigger_enabled()
 	{
 		await WithUser(async (settings, _, _) =>
 		{

@@ -16,7 +16,7 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 			// Leave existing sequences unchanged; an upgrade must opt into ORDER during the cutover.
 			.Replace("CREATE SEQUENCE Commit_CheckpointNumber'", "CREATE SEQUENCE Commit_CheckpointNumber ORDER'");
 
-		/// <summary>Drops the opt-in table along with the stock storage.</summary>
+		/// <summary>Drops the opt-in table along with the provider-created storage.</summary>
 		internal static readonly string DropStorage = OracleNativeStatements.DropTables.Replace("BEGIN\n", """
 			BEGIN
 			  BEGIN

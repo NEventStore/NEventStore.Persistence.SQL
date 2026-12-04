@@ -16,7 +16,7 @@ asyncClient.Start(savedCheckpoint, requireSafePolling: true);
 
 For bucket-scoped projections use the bucket overload. Existing constructors
 and legacy polling retain their behavior. A derived dialect can opt in if it
-inherits the stock protocol hooks; date/time conversion and type overrides are
+inherits the built-in protocol hooks; date/time conversion and type overrides are
 allowed. Custom insert SQL, transaction/statement hooks, or paging overrides
 are not qualified.
 
@@ -29,7 +29,7 @@ physical `Commits` table, not by bucket. Writers can overlap and keep the lock
 until their actual commit or rollback, including a correctly enlisted ambient
 transaction. The lock adds no new writer transaction or round trip.
 
-A safe poll uses one independent statement to check the stock allocator, take
+A safe poll uses one independent statement to check the built-in allocator, take
 the **exclusive advisory lock** and obtain a committed ceiling. The statement
 transaction ends before paging or invoking the handler. PostgreSQL may capture
 the ceiling statement's snapshot **before** the wait. If it already sees 102
@@ -41,8 +41,8 @@ bounded ordered keyset range `(savedCheckpoint, ceiling]`.
 
 ## Sequence and deployment requirements
 
-- Use the stock durable primary table and a `BIGSERIAL` sequence with
-  `CACHE 1`, `INCREMENT 1`, and `NO CYCLE`. The current reader checks the
+- Use the standard durable `Commits` table on the primary and a `BIGSERIAL`
+  sequence with `CACHE 1`, `INCREMENT 1`, and `NO CYCLE`. The current reader checks the
   actual default, sequence settings, and relation metadata. It fails instead
   of falling back if the store does not qualify.
 - `CACHE 10` can hand checkpoints **1, 11, 2** to two sessions in that order,

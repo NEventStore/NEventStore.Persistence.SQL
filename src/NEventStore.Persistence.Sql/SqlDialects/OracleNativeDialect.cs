@@ -23,10 +23,10 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		public OracleNativeDialect(bool enableSafeCheckpointPolling)
 		{
 			_enableSafeCheckpointPolling = enableSafeCheckpointPolling;
-			SupportsSafeCheckpointPolling = enableSafeCheckpointPolling && HasStockCheckpointProtocol(typeof(OracleNativeDialect));
+			SupportsSafeCheckpointPolling = enableSafeCheckpointPolling && UsesBuiltInCheckpointProtocol(typeof(OracleNativeDialect));
 		}
 
-		/// <summary>Gets whether this dialect opted in and retains the stock checkpoint protocol.</summary>
+		/// <summary>Gets whether this dialect opted in and retains the built-in checkpoint protocol.</summary>
 		internal bool SupportsSafeCheckpointPolling { get; }
 
 		/// <inheritdoc/>

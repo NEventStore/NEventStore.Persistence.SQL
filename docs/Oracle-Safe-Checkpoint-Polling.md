@@ -11,8 +11,8 @@ asyncClient.Start(savedCheckpoint, requireSafePolling: true);
 
 For bucket-scoped projections use the bucket overload. Existing constructors
 and legacy polling keep their behavior. A derived dialect can opt in if it
-inherits the stock transaction, statement, SQL and paging hooks. Date/time type
-and conversion overrides are supported. The opted-in append returns the
+inherits the built-in transaction, statement, SQL and paging hooks. Date/time
+type and conversion overrides are supported. The opted-in append returns the
 inserted 64-bit checkpoint through the PL/SQL output binding.
 
 ## Writer registration and the polling fence
@@ -26,15 +26,15 @@ writer. Registration and insert still share the same command and transaction.
 No `DBMS_LOCK` grant is needed.
 
 An independent READ COMMITTED transaction takes an exclusive gate lock, then
-validates the sequence and stock trigger and captures the committed maximum in
+validates the sequence and built-in trigger and captures the committed maximum in
 the same PL/SQL block. The provider commits that short transaction **before**
 opening pages or invoking handlers. Pages use the fixed bounded checkpoint
 seek `(savedCheckpoint, ceiling]`. Rollbacks leave legal gaps.
 
 ## Sequence and deployment requirements
 
-- Use the owning schema and unmodified stock `Commits` table and trigger, no
-  synonyms or custom triggers. The reader checks the actual owner, table
+- Use the owning schema and unmodified provider-created `Commits` table and
+  trigger, with no synonyms or custom triggers. The reader checks the actual owner, table
   metadata, and the enabled trigger's dependency on the allocator. It fails
   rather than falling back when this configuration does not qualify.
 - New opted-in stores initialize `Commit_CheckpointNumber` with `ORDER`.

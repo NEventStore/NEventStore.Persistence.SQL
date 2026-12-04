@@ -20,10 +20,10 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		public PostgreSqlDialect(bool enableSafeCheckpointPolling)
 		{
 			_enableSafeCheckpointPolling = enableSafeCheckpointPolling;
-			SupportsSafeCheckpointPolling = enableSafeCheckpointPolling && HasStockCheckpointProtocol(typeof(PostgreSqlDialect));
+			SupportsSafeCheckpointPolling = enableSafeCheckpointPolling && UsesBuiltInCheckpointProtocol(typeof(PostgreSqlDialect));
 		}
 
-		/// <summary>Gets whether this dialect opted in and retains the stock checkpoint protocol.</summary>
+		/// <summary>Gets whether this dialect opted in and retains the built-in checkpoint protocol.</summary>
 		internal bool SupportsSafeCheckpointPolling { get; }
 
 		/// <inheritdoc />
@@ -71,13 +71,13 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		{
 			_npgsql6Timestamp = npgsql6timestamp;
 			_enableSafeCheckpointPolling = enableSafeCheckpointPolling;
-			SupportsSafeCheckpointPolling = enableSafeCheckpointPolling && HasStockCheckpointProtocol(typeof(PostgreNpgsql6Dialect));
+			SupportsSafeCheckpointPolling = enableSafeCheckpointPolling && UsesBuiltInCheckpointProtocol(typeof(PostgreNpgsql6Dialect));
 			if (!_npgsql6Timestamp)
 			{
 				AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", true);
 			}
 		}
-		/// <summary>Gets whether this dialect opted in and retains the stock checkpoint protocol.</summary>
+		/// <summary>Gets whether this dialect opted in and retains the built-in checkpoint protocol.</summary>
 		internal bool SupportsSafeCheckpointPolling { get; }
 
 		/// <inheritdoc />

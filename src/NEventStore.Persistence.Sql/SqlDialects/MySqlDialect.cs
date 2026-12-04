@@ -21,10 +21,10 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		public MySqlDialect(bool enableSafeCheckpointPolling)
 		{
 			_enableSafeCheckpointPolling = enableSafeCheckpointPolling;
-			SupportsSafeCheckpointPolling = enableSafeCheckpointPolling && HasStockCheckpointProtocol(typeof(MySqlDialect));
+			SupportsSafeCheckpointPolling = enableSafeCheckpointPolling && UsesBuiltInCheckpointProtocol(typeof(MySqlDialect));
 		}
 
-		/// <summary>Gets whether this dialect opted in and retains the stock checkpoint protocol.</summary>
+		/// <summary>Gets whether this dialect opted in and retains the built-in checkpoint protocol.</summary>
 		internal bool SupportsSafeCheckpointPolling { get; }
 
 		/// <inheritdoc/>

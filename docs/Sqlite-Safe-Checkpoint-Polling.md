@@ -19,7 +19,7 @@ polling. Verify or rewind existing projection checkpoints if needed.
 ## Why this does not need a writer lock
 
 SQLite admits only one writer at a time, in WAL and rollback-journal modes.
-The stock insert lets SQLite allocate the checkpoint through
+The built-in insert lets SQLite allocate the checkpoint through
 `INTEGER PRIMARY KEY AUTOINCREMENT`. Among committed writes, these values
 increase and do not get reused when a row is deleted. A rollback may give the
 number back, but a committed reader cannot have observed it. Therefore another
@@ -34,19 +34,19 @@ after the ceiling cannot expand the current window.
 
 ## Qualification and rollout
 
-- Existing stock writers do not need the opt-in. The insert text, transaction
+- Writers that use the built-in insert do not need the opt-in. The insert text, transaction
   behavior, schema, and legacy polling APIs do not change. All writers must let
   SQLite allocate their checkpoint, without explicit IDs or direct changes to
   `sqlite_sequence`.
-- Subclasses may opt in through the base constructor if they inherit the stock
+- Subclasses may opt in through the base constructor if they inherit the built-in
   SQL, transaction, statement, and paging hooks. Date/time type or conversion
   overrides are supported. Custom implementations of those protocol hooks
   still work through the legacy APIs, but do not qualify for safe polling.
-- On the actual polling connection, the ceiling query checks for the stock
-  `Commits` DDL (not just a matching column name), no triggers on that table
+- On the actual polling connection, the ceiling query checks for the exact provider-created
+  `Commits` definition (not just a matching column name), no triggers on that table
   or temporary `Commits` shadow, and `PRAGMA read_uncommitted=OFF`. A different
   table definition, including a hand-created table using plain ROWID allocation,
-  is not qualified. Stock initialization does not repair an existing table.
+  is not qualified. Initialization does not repair an existing table.
   Safe reads fail rather than fall back to legacy polling.
 - Use standard connections to the same database and do not change its schema
   while polling. Don't resume an old position after a purge, drop, allocator
