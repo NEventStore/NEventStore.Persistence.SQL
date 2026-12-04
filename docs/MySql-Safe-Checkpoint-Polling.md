@@ -17,10 +17,18 @@ and does not qualify.
 
 ## Writer registration and the polling fence
 
-Use MySQL 8 with the standard InnoDB `Commits` table and its signed
-`BIGINT AUTO_INCREMENT` checkpoint primary key. The allocator's own lock
-does not order publication when two enclosing transactions commit out of
-allocation order.
+Use MySQL 8.x or 9.x with the standard InnoDB `Commits` table and its signed
+`BIGINT AUTO_INCREMENT` checkpoint primary key. CI exercises MySQL 8.0, 8.4,
+and 9.7. The allocator's own lock does not order publication when two
+enclosing transactions commit out of allocation order.
+
+MySQL 5.7 and earlier are not supported in safe mode. After a server restart,
+InnoDB can rebuild the allocator from the highest remaining row. If a reader
+saved checkpoint 2 and its commit was deleted, a new commit can reuse 2 and
+be skipped on resume. The row lock cannot prevent this; older versions would
+need a durable allocator or a retained checkpoint marker. Later major
+versions are not enabled until verified. The version check runs before a safe
+poll returns a checkpoint ceiling. Legacy mode does not use this check.
 
 Initialization creates `NEventStoreCheckpointGate`, a one-row InnoDB table,
 before existing initialization statements. It does not rebuild or

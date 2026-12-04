@@ -136,6 +136,28 @@ public sealed class SafeCheckpointPollingTests
 		});
 	}
 
+	[Test]
+	public async Task Resuming_from_a_deleted_latest_commit_still_delivers_the_next_commit()
+	{
+		await WithDatabase(async settings =>
+		{
+			long saved;
+			using (var engine = Open(settings, new DerivedDialect()))
+			{
+				engine.Initialize();
+				saved = await Write(engine, "deleted", true);
+				Assert.That(await Read((ISafeCheckpointPolling)engine, 0, true, Bucket), Is.EqualTo(new[] { saved }));
+				await engine.DeleteStreamAsync(Bucket, "deleted", CancellationToken.None);
+				Assert.That(engine.GetFrom(0), Is.Empty);
+			}
+
+			using var restarted = Open(settings, new DerivedDialect());
+			var next = await Write(restarted, "next", true);
+			Assert.That(next, Is.GreaterThan(saved));
+			Assert.That(await Read((ISafeCheckpointPolling)restarted, saved, true, Bucket), Is.EqualTo(new[] { next }));
+		});
+	}
+
 	private static async Task AssertFenceWait(MySqlConnection probe, Task pending)
 	{
 		var until = DateTime.UtcNow.AddSeconds(5);

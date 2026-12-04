@@ -37,7 +37,8 @@ namespace NEventStore.Persistence.Sql
 				{
 					SqliteDialect => "Safe SQLite polling requires the provider-created AUTOINCREMENT Commits table without custom triggers or temporary shadows, and read_uncommitted=OFF.",
 					PostgreSqlDialect or PostgreNpgsql6Dialect => "Safe PostgreSQL polling requires a primary with the standard durable Commits layout and a BIGSERIAL sequence with CACHE 1, INCREMENT 1, and NO CYCLE.",
-					MySqlDialect => "Safe MySQL polling requires the standard InnoDB Commits AUTO_INCREMENT table and initialized InnoDB checkpoint gate.",
+					// Report the server requirement alongside the schema checks used by the fence.
+					MySqlDialect => "Safe MySQL polling requires MySQL 8.x or 9.x (not MariaDB), the standard InnoDB Commits AUTO_INCREMENT table, and the initialized InnoDB checkpoint gate.",
 					OracleNativeDialect => "Safe Oracle polling requires the owner schema, an enabled built-in checkpoint trigger, and an ORDER INCREMENT BY 1 NOCYCLE sequence.",
 					_ => "Safe polling did not return a checkpoint ceiling."
 				});

@@ -116,7 +116,7 @@ jobs:
           - 5432:5432
       
       mysql:
-        image: mysql:8
+        image: mysql:8.4
         env:
           MYSQL_DATABASE: NEventStore
           MYSQL_ROOT_PASSWORD: Password12!
@@ -217,3 +217,42 @@ jobs:
           path: "**/test-results-${{ matrix.tfm }}.trx"
           if-no-files-found: ignore
           retention-days: 14
+
+  # The full database job covers 8.4; test the other MySQL series independently.
+  test-mysql-versions:
+    needs: build
+    name: Test (MySQL ${{ matrix.mysql }}, net10.0)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mysql: ["8.0", "9.7"]
+    services:
+      mysql:
+        image: mysql:${{ matrix.mysql }}
+        env:
+          MYSQL_DATABASE: NEventStore
+          MYSQL_ROOT_PASSWORD: Password12!
+        options: >-
+          --health-cmd "mysqladmin ping -h localhost"
+          --health-interval 20s
+          --health-timeout 10s
+          --health-retries 10
+          --health-start-period 30s
+        ports:
+          - 3306:3306
+    env:
+      NEventStore.MySql: Server=localhost;Database=NEventStore;Uid=root;Pwd=Password12!;AutoEnlist=false;
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Run MySQL integration tests
+        run: dotnet test ./src/NEventStore.Persistence.MySql.Tests/NEventStore.Persistence.MySql.Core.Tests.csproj -c Release -f net10.0
