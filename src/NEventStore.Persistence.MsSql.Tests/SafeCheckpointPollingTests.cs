@@ -8,6 +8,7 @@ using IsolationLevel = System.Transactions.IsolationLevel;
 using Microsoft.Data.SqlClient;
 using NEventStore.Persistence.AcceptanceTests;
 using NEventStore.Persistence.Sql;
+using NEventStore.Persistence.Sql.Tests;
 using NEventStore.PollingClient;
 using NEventStore.Persistence.Sql.SqlDialects;
 using NEventStore.Serialization.Binary;
@@ -19,6 +20,11 @@ namespace NEventStore.Persistence.MsSql.Tests;
 [TestFixture]
 public class SafeCheckpointPollingTests
 {
+	[TestCase(false)]
+	[TestCase(true)]
+	public Task Bucket_poller_resumes_without_delivering_other_buckets(bool useAsync) =>
+		WithDatabase(true, settings => BucketPollingAssertions.StopAndResume(() => Open(settings, new DerivedDialect(true)), useAsync));
+
 	private const string Bucket = "checkpoint-test";
 	private static readonly DateTime CommitTime = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
