@@ -16,17 +16,24 @@ namespace NEventStore.Persistence.Sql
 		{
 			MsSqlDialect { SupportsSafeCheckpointPolling: true } => MsSqlDialect.ReadCheckpointCeiling,
 			SqliteDialect { SupportsSafeCheckpointPolling: true } => SqliteDialect.ReadCheckpointCeiling,
+			PostgreSqlDialect { SupportsSafeCheckpointPolling: true } or
+				PostgreNpgsql6Dialect { SupportsSafeCheckpointPolling: true } => PostgreSqlCheckpointProtocol.ReadCheckpointCeiling,
 			_ => null
 		};
 
 		/// <summary>Interprets a committed ceiling, rejecting invalid runtime configuration.</summary>
 		/// <param name="value">The ceiling returned by the qualified dialect query.</param>
 		/// <returns>The largest published checkpoint in the database, or zero when empty.</returns>
-		private static long InterpretCheckpointCeiling(object? value)
+		private long InterpretCheckpointCeiling(object? value)
 		{
-			// A SQLite scalar yields NULL instead of a ceiling for an unsafe schema or reader.
+			// A dialect can yield NULL instead of giving an unsafe configuration a resume boundary.
 			if (value is null or DBNull)
-				throw new InvalidOperationException("Safe SQLite polling requires the stock AUTOINCREMENT Commits table without custom triggers or temporary shadows, and read_uncommitted=OFF.");
+				throw new InvalidOperationException(_dialect switch
+				{
+					SqliteDialect => "Safe SQLite polling requires the stock AUTOINCREMENT Commits table without custom triggers or temporary shadows, and read_uncommitted=OFF.",
+					PostgreSqlDialect or PostgreNpgsql6Dialect => "Safe PostgreSQL polling requires a primary with stock durable Commits and a BIGSERIAL sequence with CACHE 1, INCREMENT 1, and NO CYCLE.",
+					_ => "Safe polling did not return a checkpoint ceiling."
+				});
 			return value.ToLong();
 		}
 
