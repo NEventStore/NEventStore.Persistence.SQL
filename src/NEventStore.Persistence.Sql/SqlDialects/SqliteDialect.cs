@@ -8,7 +8,7 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 	/// </summary>
 	public class SqliteDialect : CommonSqlDialect
 	{
-		/// <summary>Reads the committed ceiling only from the stock append-only checkpoint allocator.</summary>
+		/// <summary>Reads the committed ceiling only from the built-in append-only checkpoint allocator.</summary>
 		/// <remarks>Validate the schema and dirty-read flag on the actual polling connection.</remarks>
 		internal static readonly string ReadCheckpointCeiling = BuildCheckpointCeilingQuery();
 
@@ -22,17 +22,17 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		public SqliteDialect(bool enableSafeCheckpointPolling)
 		{
 			// Check virtual dispatch once. In particular custom inserts cannot choose their own checkpoints.
-			SupportsSafeCheckpointPolling = enableSafeCheckpointPolling && HasStockCheckpointProtocol(typeof(SqliteDialect));
+			SupportsSafeCheckpointPolling = enableSafeCheckpointPolling && UsesBuiltInCheckpointProtocol(typeof(SqliteDialect));
 		}
 
-		/// <summary>Gets whether this dialect opted in and retains the stock checkpoint protocol.</summary>
+		/// <summary>Gets whether this dialect opted in and retains the built-in checkpoint protocol.</summary>
 		internal bool SupportsSafeCheckpointPolling { get; }
 
 		/// <summary>Builds a ceiling query that rejects a dirty reader or a different checkpoint allocator.</summary>
 		/// <returns>A query that returns SQL NULL when the current database does not qualify.</returns>
 		private static string BuildCheckpointCeilingQuery()
 		{
-			// SQLite stores the CREATE statement without IF NOT EXISTS. Match the stock definition
+			// SQLite stores the CREATE statement without IF NOT EXISTS. Match the provider-created definition
 			// rather than searching arbitrary SQL text for an AUTOINCREMENT keyword.
 			var ddl = SqliteStatements.InitializeStorage.Split(';')[0]
 				.Replace(" IF NOT EXISTS", string.Empty).Replace("'", "''");

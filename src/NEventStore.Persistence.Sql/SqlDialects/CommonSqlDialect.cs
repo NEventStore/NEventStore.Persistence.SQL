@@ -185,18 +185,18 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		protected virtual string? GetCheckpointKeysetQuery(bool scoped, bool bounded, int pageSize)
 			=> CheckpointKeysetQuery.CreateDefault(this, scoped, bounded, pageSize);
 
-		/// <summary>Checks that a derived dialect still dispatches to the qualified implementation.</summary>
-		/// <param name="stockDialect">The built-in dialect whose protocol is qualified.</param>
-		/// <returns>Whether both the writer registration and the safe reader retain stock behavior.</returns>
-		private protected bool HasStockCheckpointProtocol(Type stockDialect)
+		/// <summary>Checks that the dialect uses the built-in checkpoint protocol, even when it is a subclass.</summary>
+		/// <param name="builtInDialect">The built-in dialect whose protocol is qualified.</param>
+		/// <returns>Whether both the writer registration and the safe reader retain built-in behavior.</returns>
+		private protected bool UsesBuiltInCheckpointProtocol(Type builtInDialect)
 		{
 			var type = GetType();
-			if (type == stockDialect)
+			if (type == builtInDialect)
 				return true;
 
 			// Check the effective interface targets, not just virtual overrides: a subclass can
-			// explicitly reimplement ISqlDialect and bypass the stock insert or statement.
-			var stock = stockDialect.GetInterfaceMap(typeof(ISqlDialect));
+			// explicitly reimplement ISqlDialect and bypass the built-in insert or statement.
+			var builtInMap = builtInDialect.GetInterfaceMap(typeof(ISqlDialect));
 			var derived = type.GetInterfaceMap(typeof(ISqlDialect));
 			for (int i = 0; i < derived.InterfaceMethods.Length; i++)
 			{
@@ -204,8 +204,8 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 				if (member.Name is nameof(ToDateTime) or nameof(GetDateTimeDbType))
 					continue;
 
-				int stockIndex = Array.IndexOf(stock.InterfaceMethods, member);
-				if (!derived.TargetMethods[i].MethodHandle.Equals(stock.TargetMethods[stockIndex].MethodHandle))
+				int builtInIndex = Array.IndexOf(builtInMap.InterfaceMethods, member);
+				if (!derived.TargetMethods[i].MethodHandle.Equals(builtInMap.TargetMethods[builtInIndex].MethodHandle))
 					return false;
 			}
 

@@ -35,10 +35,10 @@ namespace NEventStore.Persistence.Sql
 			if (value is null or DBNull)
 				throw new InvalidOperationException(_dialect switch
 				{
-					SqliteDialect => "Safe SQLite polling requires the stock AUTOINCREMENT Commits table without custom triggers or temporary shadows, and read_uncommitted=OFF.",
-					PostgreSqlDialect or PostgreNpgsql6Dialect => "Safe PostgreSQL polling requires a primary with stock durable Commits and a BIGSERIAL sequence with CACHE 1, INCREMENT 1, and NO CYCLE.",
-					MySqlDialect => "Safe MySQL polling requires the stock InnoDB Commits AUTO_INCREMENT table and initialized InnoDB checkpoint gate.",
-					OracleNativeDialect => "Safe Oracle polling requires the owner schema, stock enabled checkpoint trigger, and an ORDER INCREMENT BY 1 NOCYCLE sequence.",
+					SqliteDialect => "Safe SQLite polling requires the provider-created AUTOINCREMENT Commits table without custom triggers or temporary shadows, and read_uncommitted=OFF.",
+					PostgreSqlDialect or PostgreNpgsql6Dialect => "Safe PostgreSQL polling requires a primary with the standard durable Commits layout and a BIGSERIAL sequence with CACHE 1, INCREMENT 1, and NO CYCLE.",
+					MySqlDialect => "Safe MySQL polling requires the standard InnoDB Commits AUTO_INCREMENT table and initialized InnoDB checkpoint gate.",
+					OracleNativeDialect => "Safe Oracle polling requires the owner schema, an enabled built-in checkpoint trigger, and an ORDER INCREMENT BY 1 NOCYCLE sequence.",
 					_ => "Safe polling did not return a checkpoint ceiling."
 				});
 			return value.ToLong();

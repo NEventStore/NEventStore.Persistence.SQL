@@ -10,20 +10,20 @@ asyncClient.Start(savedCheckpoint, requireSafePolling: true);
 ```
 
 For bucket-scoped projections use the bucket overload. Existing constructors
-keep legacy SQL. A derived dialect can opt in if it inherits the stock
+keep legacy SQL. A derived dialect can opt in if it inherits the built-in
 transaction, statement, SQL and paging hooks. Date/time type or conversion
 overrides are allowed. A custom insert or offset paging can bypass the protocol
 and does not qualify.
 
 ## Writer registration and the polling fence
 
-Use MySQL 8 with the stock InnoDB `Commits` table and its signed
+Use MySQL 8 with the standard InnoDB `Commits` table and its signed
 `BIGINT AUTO_INCREMENT` checkpoint primary key. The allocator's own lock
 does not order publication when two enclosing transactions commit out of
 allocation order.
 
 Initialization creates `NEventStoreCheckpointGate`, a one-row InnoDB table,
-before existing stock initialization statements. It does not rebuild or
+before existing initialization statements. It does not rebuild or
 rewrite the `Commits` table. Keep the gate row and both tables under the same
 database. No checkpoint format or index changes are required.
 

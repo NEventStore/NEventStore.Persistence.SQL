@@ -79,7 +79,7 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 			{
 				// Shared registrations let writers overlap and keep the lock and insert in one round trip.
 				_safePersistCommit = AcquireSharedWriterLock + "\n" + MsSqlStatements.PersistCommits;
-				SupportsSafeCheckpointPolling = HasStockCheckpointProtocol(typeof(MsSqlDialect));
+				SupportsSafeCheckpointPolling = UsesBuiltInCheckpointProtocol(typeof(MsSqlDialect));
 			}
 		}
 

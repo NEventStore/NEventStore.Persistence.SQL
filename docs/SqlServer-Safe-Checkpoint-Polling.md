@@ -23,7 +23,7 @@ positions if legacy polling may already have missed commits.
 
 A subclass of `MsSqlDialect` can opt in by passing
 `enableSafeCheckpointPolling: true` to the base constructor. A subclass that
-inherits the stock protocol needs no other change. Date/time type or conversion
+inherits the built-in protocol needs no other change. Date/time type or conversion
 overrides are also allowed:
 
 ```csharp
@@ -77,7 +77,7 @@ legacy locking-read option from #31 is not needed for this protocol.
   its own uncommitted writes. Ambient *writers* continue to use normal
   transaction enlistment; the gate follows the enlistment.
 - This qualification targets the built-in engine, `MsSqlDialect`, and the
-  compatible subclasses described above on SQL Server 2022 using the stock
+  compatible subclasses described above on SQL Server 2022 using the standard
   `Commits` layout. Custom engines, other SQL engines, and Azure SQL are not
   qualified by this change.
 - No schema migration or new checkpoint column is required. Do not reuse a
@@ -104,7 +104,7 @@ statement itself commits. It is not equivalent for an ambient writer whose
 transaction can stay open after the statement returns.
 
 MongoDB #118 can make writers compete for the same next key using its
-document's unique ID. Here the stock SQL Server `IDENTITY` insert assigns
+document's unique ID. Here the built-in SQL Server `IDENTITY` insert assigns
 different IDs. An explicit `MAX(CheckpointNumber) + 1` allocator could use a
 unique key and retries for short autocommit writes, but it would require
 different identity/insert configuration and a durable floor so deleting the
