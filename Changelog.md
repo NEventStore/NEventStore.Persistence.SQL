@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add opt-in safe checkpoint polling on Oracle XE using a transaction-owned table gate and an ordered sequence. See [Safe checkpoint polling on Oracle](docs/Oracle-Safe-Checkpoint-Polling.md) for the existing-store sequence change, rollout, and transaction costs.
+- Add opt-in safe checkpoint polling on Oracle XE using a transaction-owned table gate and an ordered sequence. The reader lock wait is enforced by Oracle and defaults to five seconds; a timeout delivers no commits. See [Safe checkpoint polling on Oracle](docs/Oracle-Safe-Checkpoint-Polling.md) for configuration, recovery, and existing-store rollout.
 
 - Add opt-in safe checkpoint polling on MySQL 8.x and 9.x/InnoDB using a transaction-owned row lock and the existing checkpoint allocator. See [Safe checkpoint polling on MySQL/InnoDB](docs/MySql-Safe-Checkpoint-Polling.md) for initialization, coordinated rollout, and measured overhead.
 

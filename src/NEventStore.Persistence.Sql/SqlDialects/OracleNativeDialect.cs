@@ -20,11 +20,34 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 
 		/// <summary>Creates a dialect with optional transaction-owned checkpoint fencing.</summary>
 		/// <param name="enableSafeCheckpointPolling">Whether writers participate in the safe polling protocol.</param>
-		public OracleNativeDialect(bool enableSafeCheckpointPolling)
+		public OracleNativeDialect(bool enableSafeCheckpointPolling) : this(enableSafeCheckpointPolling, 5)
 		{
-			_enableSafeCheckpointPolling = enableSafeCheckpointPolling;
-			SupportsSafeCheckpointPolling = enableSafeCheckpointPolling && UsesBuiltInCheckpointProtocol(typeof(OracleNativeDialect));
 		}
+
+		/// <summary>Creates a dialect with a configurable server-side wait for the safe polling lock.</summary>
+		/// <param name="enableSafeCheckpointPolling">Whether writers participate in the safe polling protocol.</param>
+		/// <param name="safePollingLockWaitTimeoutSeconds">A positive number of seconds to wait for the polling lock.</param>
+		/// <exception cref="ArgumentOutOfRangeException">The lock wait is not positive.</exception>
+		public OracleNativeDialect(bool enableSafeCheckpointPolling, int safePollingLockWaitTimeoutSeconds)
+		{
+			if (safePollingLockWaitTimeoutSeconds <= 0)
+				throw new ArgumentOutOfRangeException(nameof(safePollingLockWaitTimeoutSeconds), "Specify a positive Oracle polling lock wait.");
+
+			_enableSafeCheckpointPolling = enableSafeCheckpointPolling;
+			SafePollingLockWaitTimeout = safePollingLockWaitTimeoutSeconds;
+			SupportsSafeCheckpointPolling = enableSafeCheckpointPolling && UsesBuiltInCheckpointProtocol(typeof(OracleNativeDialect));
+			// Cache the exact block once so OracleDbStatement recognizes its output binding without parsing SQL.
+			ReadCheckpointCeiling = SupportsSafeCheckpointPolling
+				? OracleCheckpointProtocol.BuildReadCheckpointCeiling(SafePollingLockWaitTimeout)
+				: null;
+		}
+
+		/// <summary>Gets the server-side safe polling lock wait in seconds. The default is five.</summary>
+		/// <remarks>This is not a command timeout and does not apply to writers or legacy polling.</remarks>
+		public int SafePollingLockWaitTimeout { get; }
+
+		/// <summary>Gets the cached read fence block for this qualified dialect.</summary>
+		internal string? ReadCheckpointCeiling { get; }
 
 		/// <summary>Gets whether this dialect opted in and retains the built-in checkpoint protocol.</summary>
 		internal bool SupportsSafeCheckpointPolling { get; }

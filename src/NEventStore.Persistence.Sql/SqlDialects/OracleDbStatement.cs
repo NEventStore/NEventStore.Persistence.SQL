@@ -39,7 +39,7 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		/// <inheritdoc/>
 		public override object ExecuteScalar(string commandText)
 		{
-			if (!OracleCheckpointProtocol.ReturnsCheckpoint(commandText))
+			if (!ReturnsCheckpoint(commandText))
 				return base.ExecuteScalar(commandText);
 
 			try
@@ -57,7 +57,7 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 		/// <inheritdoc/>
 		public override async Task<object> ExecuteScalarAsync(string commandText, CancellationToken cancellationToken)
 		{
-			if (!OracleCheckpointProtocol.ReturnsCheckpoint(commandText))
+			if (!ReturnsCheckpoint(commandText))
 				return await base.ExecuteScalarAsync(commandText, cancellationToken).ConfigureAwait(false);
 
 			try
@@ -71,6 +71,13 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 				throw new UniqueKeyViolationException(error.Message, error);
 			}
 		}
+
+		/// <summary>Identifies only the built-in blocks that need an output parameter.</summary>
+		/// <param name="commandText">The statement submitted by the engine or dialect.</param>
+		/// <returns>Whether to bind the checkpoint output parameter.</returns>
+		private bool ReturnsCheckpoint(string commandText) =>
+			ReferenceEquals(commandText, OracleCheckpointProtocol.PersistCommit) ||
+			(_dialect is OracleNativeDialect oracle && ReferenceEquals(commandText, oracle.ReadCheckpointCeiling));
 
 		/// <summary>Binds the 64-bit checkpoint returned by the opted-in PL/SQL batch.</summary>
 		/// <param name="commandText">The writer or fence PL/SQL block.</param>

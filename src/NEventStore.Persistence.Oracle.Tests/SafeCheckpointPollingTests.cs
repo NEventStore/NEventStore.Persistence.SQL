@@ -1,6 +1,7 @@
 #if NUNIT
 using System.Transactions;
 using NEventStore.Persistence.AcceptanceTests;
+using NEventStore.PollingClient;
 using NEventStore.Persistence.Sql;
 using NEventStore.Persistence.Sql.Tests;
 using NEventStore.Persistence.Sql.SqlDialects;
@@ -10,20 +11,6 @@ using Oracle.ManagedDataAccess.Client;
 using Assert = NUnit.Framework.Assert;
 
 namespace NEventStore.Persistence.Oracle.Tests;
-
-#if NET8_0_OR_GREATER
-internal static class OracleNetworkTestSetup
-{
-	[System.Runtime.CompilerServices.ModuleInitializer]
-	internal static void Configure()
-	{
-		// ODP.NET only accepts this process-wide option before the first connection.
-		// Use in-band cancellation for the Docker-published listener in CI.
-		if (string.Equals(Environment.GetEnvironmentVariable("GITHUB_ACTIONS"), "true", StringComparison.OrdinalIgnoreCase))
-			OracleConfiguration.DisableOOB = true;
-	}
-}
-#endif
 
 [TestFixture]
 public sealed class SafeCheckpointPollingTests
@@ -95,10 +82,17 @@ public sealed class SafeCheckpointPollingTests
 		});
 	}
 
-	[TestCase(false, false)]
-	[TestCase(true, false)]
-	[TestCase(true, true)]
-	public Task A_failed_fence_does_not_deliver_commits_and_a_new_read_can_resume(bool useAsync, bool cancel) =>
+	[TestCase(0)]
+	[TestCase(-1)]
+	public void Oracle_rejects_nonpositive_safe_polling_lock_waits(int seconds) =>
+		Assert.Throws<ArgumentOutOfRangeException>(() => new OracleNativeDialect(true, seconds));
+
+	[TestCase(false, false, 5)]
+	[TestCase(true, false, 5)]
+	[TestCase(true, true, 5)]
+	[TestCase(false, false, 2)]
+	[TestCase(true, false, 2)]
+	public Task A_server_lock_deadline_preserves_the_saved_checkpoint(bool useAsync, bool cancel, int waitSeconds) =>
 		WithUser(async (settings, admin, user) =>
 		{
 			using var writer = Open(settings, new DerivedDialect());
@@ -107,13 +101,18 @@ public sealed class SafeCheckpointPollingTests
 
 			using var blocker = new OracleConnection(settings);
 			await blocker.OpenAsync();
+			await Scalar(blocker, "ALTER SEQUENCE Commit_CheckpointNumber RESTART START WITH 3000000000 NOCACHE");
 			using var transaction = blocker.BeginTransaction();
 			await Scalar(blocker, "LOCK TABLE NEventStoreCheckpointGate IN SHARE MODE", transaction);
 			long next = await Write(writer, "next", useAsync);
-			NUnit.Framework.TestContext.WriteLine($"Oracle {blocker.ServerVersion}; ODP.NET {typeof(OracleConnection).Assembly.GetName().Version}; in-band breaks: {OracleConfiguration.DisableOOB}");
+			NUnit.Framework.TestContext.WriteLine($"Oracle {blocker.ServerVersion}; ODP.NET {typeof(OracleConnection).Assembly.GetName().Version}");
 
-			using var reader = Open(settings, new DerivedDialect(), commandTimeout: cancel ? 0 : 5);
+			Assert.That(next, Is.EqualTo(3000000000L));
+			var dialect = waitSeconds == 5 ? new DerivedDialect() : new DerivedDialect(waitSeconds);
+			Assert.That(dialect.SafePollingLockWaitTimeout, Is.EqualTo(waitSeconds));
+			using var reader = Open(settings, dialect, commandTimeout: 0);
 			using var cancellation = new CancellationTokenSource();
+			var elapsed = System.Diagnostics.Stopwatch.StartNew();
 			var delivered = new List<long>();
 			var safe = (ISafeCheckpointPolling)reader;
 			var poll = Task.Run(async () =>
@@ -135,16 +134,23 @@ public sealed class SafeCheckpointPollingTests
 			try
 			{
 				await AssertFenceWait(admin, user, poll);
-				if (cancel)
-					cancellation.Cancel();
-
-				Assert.That(await Task.WhenAny(poll, Task.Delay(TimeSpan.FromSeconds(15))), Is.SameAs(poll),
-					"the poll must finish while the writer still owns the gate");
+				if (cancel) cancellation.Cancel();
+				Assert.That(await Task.WhenAny(poll, Task.Delay(TimeSpan.FromSeconds(waitSeconds + 3))), Is.SameAs(poll),
+					"Oracle must return while the writer still owns the gate");
 				if (cancel)
 					await Assert.CatchAsync<OperationCanceledException>(async () => await poll);
 				else
-					Assert.That((await Assert.ThrowsAsync<StorageException>(async () => await poll))!.InnerException,
-						Is.TypeOf<OracleException>().With.Property(nameof(OracleException.Number)).EqualTo(1013));
+				{
+					var error = await Assert.ThrowsAsync<StorageException>(async () => await poll);
+					Assert.That(error!.InnerException, Is.TypeOf<OracleException>());
+					var oracle = (OracleException)error.InnerException!;
+					var codes = oracle.Errors.Cast<OracleError>().Select(e => e.Number).Concat(new[] { oracle.Number }).Distinct().ToArray();
+					NUnit.Framework.TestContext.WriteLine($"Server returned ORA codes {string.Join(", ", codes)} after {elapsed.Elapsed}; {oracle.Message}");
+					Assert.That(codes.Any(code => code is 54 or 30006), Is.True, "expected a server lock timeout");
+					Assert.That(codes, Does.Not.Contain(1013), "not a client cancellation");
+					if (waitSeconds == 2)
+						Assert.That(elapsed.Elapsed, Is.LessThan(TimeSpan.FromSeconds(5)), "the custom wait must beat the default");
+				}
 				Assert.That(delivered, Is.Empty);
 			}
 			finally
@@ -157,8 +163,92 @@ public sealed class SafeCheckpointPollingTests
 				catch (OperationCanceledException) { }
 			}
 
-			Assert.That(await Read(safe, saved, useAsync, Bucket), Is.EqualTo(new[] { next }));
+			using var restarted = Open(settings, new DerivedDialect(), commandTimeout: 0);
+			Assert.That(await Read((ISafeCheckpointPolling)restarted, saved, useAsync, Bucket), Is.EqualTo(new[] { next }));
 		});
+
+	[TestCase(false)]
+	[TestCase(true)]
+	public Task Public_pollers_recover_from_a_server_lock_timeout_without_losing_the_checkpoint(bool useAsync) =>
+		WithUser(async (settings, admin, user) =>
+		{
+			using var writer = Open(settings, new DerivedDialect());
+			writer.Initialize();
+			long saved = await Write(writer, "saved", useAsync);
+
+			using var blocker = new OracleConnection(settings);
+			await blocker.OpenAsync();
+			using var transaction = blocker.BeginTransaction();
+			await Scalar(blocker, "LOCK TABLE NEventStoreCheckpointGate IN SHARE MODE", transaction);
+			long next = await Write(writer, "next", useAsync);
+
+			using var store = new OptimisticEventStore(Open(settings, new DerivedDialect(), commandTimeout: 0), [], []);
+			var received = new TaskCompletionSource<(long Checkpoint, Thread? Worker)>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+			async Task AssertDeadline(Func<string?> lastError)
+			{
+				await AssertFenceWait(admin, user, received.Task);
+				var until = DateTime.UtcNow.AddSeconds(15);
+				string? error;
+				while ((error = lastError()) is null && !received.Task.IsCompleted && DateTime.UtcNow < until)
+					await Task.Delay(25);
+				Assert.That(error, Does.Contain("ORA-00054"), "the public poller must report the timeout before release");
+				Assert.That(received.Task.IsCompleted, Is.False, "no commit may reach the consumer on timeout");
+			}
+
+			AsyncPollingClient NewAsyncClient() => new(store.Advanced, new LambdaAsyncObserver<ICommit>((commit, _) =>
+			{
+				received.TrySetResult((commit.CheckpointToken, null));
+				return Task.FromResult(false);
+			}, (error, _) =>
+			{
+				received.TrySetException(error);
+				return Task.CompletedTask;
+			}));
+
+			if (useAsync)
+			{
+				await using var client = NewAsyncClient();
+				try
+				{
+					client.Start(Bucket, saved, requireSafePolling: true);
+					await AssertDeadline(() => client.LastPollingError);
+					await client.StopAsync();
+				}
+				finally { transaction.Rollback(); }
+
+				await using var restarted = NewAsyncClient();
+				restarted.Start(Bucket, saved, requireSafePolling: true);
+				Assert.That((await AwaitCommit(received.Task)).Checkpoint, Is.EqualTo(next));
+				return;
+			}
+
+			using var sync = new PollingClient2(store.Advanced, commit =>
+			{
+				var thread = Thread.CurrentThread;
+				received.TrySetResult((commit.CheckpointToken, thread.IsThreadPoolThread ? null : thread));
+				return PollingClient2.HandlingResult.Stop;
+			});
+			try
+			{
+				sync.StartFromBucket(Bucket, saved, requireSafePolling: true);
+				sync.PollNow();
+				await AssertDeadline(() => sync.LastPollingError);
+			}
+			finally { transaction.Rollback(); }
+
+			var result = await AwaitCommit(received.Task);
+			if (result.Worker is { } worker)
+				Assert.That(worker.Join(TimeSpan.FromSeconds(10)), Is.True, "wait for the sync reader to close");
+			Assert.That(result.Checkpoint, Is.EqualTo(next), "the same sync client retries from its saved position");
+		});
+
+	private static async Task<T> AwaitCommit<T>(Task<T> received)
+	{
+		Assert.That(await Task.WhenAny(received, Task.Delay(TimeSpan.FromSeconds(15))), Is.SameAs(received),
+			"the next commit must be delivered after releasing the writer");
+		return await received;
+	}
 
 	[Test]
 	public async Task Autocommit_writer_waits_before_allocating_and_returns_a_bigint_checkpoint()
@@ -313,6 +403,10 @@ public sealed class SafeCheckpointPollingTests
 		}
 	}
 
-	private sealed class DerivedDialect() : OracleNativeDialect(enableSafeCheckpointPolling: true);
+	private sealed class DerivedDialect : OracleNativeDialect
+	{
+		public DerivedDialect() : base(enableSafeCheckpointPolling: true) { }
+		public DerivedDialect(int seconds) : base(enableSafeCheckpointPolling: true, safePollingLockWaitTimeoutSeconds: seconds) { }
+	}
 }
 #endif

@@ -31,23 +31,40 @@ the same PL/SQL block. The provider commits that short transaction **before**
 opening pages or invoking handlers. Pages use the fixed bounded checkpoint
 seek `(savedCheckpoint, ceiling]`. Rollbacks leave legal gaps.
 
-The time waiting to acquire the lock is not part of that short transaction
-window. Oracle's default ODP.NET command timeout is zero, so an open writer can
-make the poll wait indefinitely. Set a positive command timeout if that is
-not acceptable. The SQL wireup's `WithCommandTimeout(seconds)` sets a
-process-wide adapter override. To limit only polling connections instead,
-set `OracleConnection.CommandTimeout` in the poller's connection factory
-and do not also set the adapter-wide override. The driver starts cancellation
-when the timeout expires; this is not a precise elapsed deadline. The
-connection setting applies to all commands created on those connections,
-not just the gate acquisition. With [Oracle 26ai database pipelining](https://docs.oracle.com/en/database/oracle/oracle-database/26/odpnt/featAsyncPipelining.html)
-enabled, ODP.NET does not support async command timeout or cancellation.
-Keep pipelining disabled on polling connections if you rely on either.
+### Configure the lock wait and recover from timeouts
 
-A failed fence delivers no commits. After a timeout, retry from the last
-durably handled checkpoint; a background async poller that exits on the error
-needs to be restarted by its owner. Keep writes short. Synchronous
-`PollingClient2.Stop()` does not cancel an in-flight Oracle command.
+Oracle enforces **5 seconds** by default to acquire the exclusive polling lock.
+Override it with a positive whole number of seconds on the reader's dialect:
+
+```csharp
+var pollingDialect = new OracleNativeDialect(
+    enableSafeCheckpointPolling: true,
+    safePollingLockWaitTimeoutSeconds: 15);
+// pollingDialect.SafePollingLockWaitTimeout == 15
+// Pass pollingDialect to the SQL persistence wireup used by the poller.
+```
+
+The provider uses `LOCK TABLE … WAIT n` in the same PL/SQL block as the
+checkpoint lookup. This is a server-side lock wait, not a deadline for the
+whole command or poll. It does not change writer locks, legacy reads, or the
+driver's command timeout. The reader and writers do not need matching wait
+values; they do need to use the same checkpoint protocol.
+
+In the verified Oracle XE setup, a busy lock at the deadline returns
+`ORA-00054` as the inner Oracle exception of the provider's `StorageException`.
+The failed poll delivers no commits, so keep the last durably handled
+checkpoint. `PollingClient2` records the failure in `LastPollingError` and
+retries from the same position. The background `AsyncPollingClient` records
+the error and exits; its owner should await `StopAsync()` and start from the
+saved checkpoint again. Do not treat a timeout as permission to skip ahead.
+
+A cancellation request may not interrupt ODP.NET immediately during this
+wait; the Oracle lock deadline still bounds lock acquisition. Synchronous
+`PollingClient2.Stop()` does not cancel an in-flight command.
+`WithCommandTimeout(seconds)` remains a process-wide adapter command timeout,
+not the polling lock setting. With [Oracle 26ai database pipelining](https://docs.oracle.com/en/database/oracle/oracle-database/26/odpnt/featAsyncPipelining.html)
+enabled, ODP.NET async command timeout and cancellation are not supported;
+that deployment was not qualified by these tests.
 
 ## Sequence and deployment requirements
 
