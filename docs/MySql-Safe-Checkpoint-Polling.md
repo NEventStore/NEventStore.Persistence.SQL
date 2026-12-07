@@ -57,9 +57,14 @@ present. MySQL locking reads require a transaction; the provider commits it
   schema (requires appropriate DDL and DML permissions), then switch all
   writers and safe readers together. A legacy writer, bulk load, or direct
   insert that bypasses the gate can invalidate the guarantee.
-- Readers need the permissions for the InnoDB locking read. Use standard
-  connections to the same primary and keep normal durable commits. For
-  ambient writers, leave connection enlistment enabled. Do not start safe
+- A separate poller account needs `SELECT` on `Commits` and
+  `NEventStoreCheckpointGate`. MySQL also requires `UPDATE`, `DELETE`, or
+  `LOCK TABLES` for `FOR UPDATE`. For example, grant `UPDATE` only on
+  `NEventStoreCheckpointGate`; safe polling does not write that table or
+  require write access to `Commits`. Have a separate deployment identity
+  initialize the schema before starting a restricted poller.
+- Use standard connections to the same primary and keep normal durable commits.
+  For ambient writers, leave connection enlistment enabled. Do not start safe
   polling inside an ambient transaction.
 - Do not use custom triggers, temporary shadows, checkpoint ID assignments,
   table replacement, or allocator resets on a qualified store. MariaDB and
