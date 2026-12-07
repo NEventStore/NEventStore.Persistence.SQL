@@ -84,67 +84,79 @@ public sealed class SafeCheckpointPollingTests
 	[TestCase(false, false)]
 	[TestCase(true, false)]
 	[TestCase(true, true)]
-	public Task A_failed_fence_does_not_deliver_commits_and_a_new_read_can_resume(bool useAsync, bool cancel) =>
-		WithUser(async (settings, admin, user) =>
+	public async Task A_failed_fence_does_not_deliver_commits_and_a_new_read_can_resume(bool useAsync, bool cancel)
+	{
+		// Use in-band breaks for the Docker-published listener, which can drop TCP urgent data.
+		var previous = OracleConfiguration.DisableOOB;
+		OracleConfiguration.DisableOOB = true;
+		try
 		{
-			using var writer = Open(settings, new DerivedDialect());
-			writer.Initialize();
-			long saved = await Write(writer, "saved", useAsync);
-
-			using var blocker = new OracleConnection(settings);
-			await blocker.OpenAsync();
-			using var transaction = blocker.BeginTransaction();
-			await Scalar(blocker, "LOCK TABLE NEventStoreCheckpointGate IN SHARE MODE", transaction);
-			long next = await Write(writer, "next", useAsync);
-			NUnit.Framework.TestContext.WriteLine($"Oracle {blocker.ServerVersion}; ODP.NET {typeof(OracleConnection).Assembly.GetName().Version}");
-
-			using var reader = Open(settings, new DerivedDialect(), commandTimeout: cancel ? 0 : 5);
-			using var cancellation = new CancellationTokenSource();
-			var delivered = new List<long>();
-			var safe = (ISafeCheckpointPolling)reader;
-			var poll = Task.Run(async () =>
+			await WithUser(async (settings, admin, user) =>
 			{
-				if (!useAsync)
+				using var writer = Open(settings, new DerivedDialect());
+				writer.Initialize();
+				long saved = await Write(writer, "saved", useAsync);
+
+				using var blocker = new OracleConnection(settings);
+				await blocker.OpenAsync();
+				using var transaction = blocker.BeginTransaction();
+				await Scalar(blocker, "LOCK TABLE NEventStoreCheckpointGate IN SHARE MODE", transaction);
+				long next = await Write(writer, "next", useAsync);
+				NUnit.Framework.TestContext.WriteLine($"Oracle {blocker.ServerVersion}; ODP.NET {typeof(OracleConnection).Assembly.GetName().Version}");
+
+				using var reader = Open(settings, new DerivedDialect(), commandTimeout: cancel ? 0 : 5);
+				using var cancellation = new CancellationTokenSource();
+				var delivered = new List<long>();
+				var safe = (ISafeCheckpointPolling)reader;
+				var poll = Task.Run(async () =>
 				{
-					foreach (var commit in safe.ReadForPolling(saved, Bucket))
+					if (!useAsync)
+					{
+						foreach (var commit in safe.ReadForPolling(saved, Bucket))
+							delivered.Add(commit.CheckpointToken);
+						return;
+					}
+
+					await safe.ReadForPollingAsync(saved, Bucket, new LambdaAsyncObserver<ICommit>((commit, _) =>
+					{
 						delivered.Add(commit.CheckpointToken);
-					return;
+						return Task.FromResult(true);
+					}, (error, _) => Task.FromException(error)), cancellation.Token);
+				});
+
+				try
+				{
+					await AssertFenceWait(admin, user, poll);
+					if (cancel)
+						cancellation.Cancel();
+
+					Assert.That(await Task.WhenAny(poll, Task.Delay(TimeSpan.FromSeconds(15))), Is.SameAs(poll),
+						"the poll must finish while the writer still owns the gate");
+					if (cancel)
+						await Assert.CatchAsync<OperationCanceledException>(async () => await poll);
+					else
+						Assert.That((await Assert.ThrowsAsync<StorageException>(async () => await poll))!.InnerException,
+							Is.TypeOf<OracleException>().With.Property(nameof(OracleException.Number)).EqualTo(1013));
+					Assert.That(delivered, Is.Empty);
+				}
+				finally
+				{
+					transaction.Rollback();
+					Assert.That(await Task.WhenAny(poll, Task.Delay(TimeSpan.FromSeconds(15))), Is.SameAs(poll),
+						"the poll must finish after independent writer cleanup");
+					try { await poll; }
+					catch (StorageException) { }
+					catch (OperationCanceledException) { }
 				}
 
-				await safe.ReadForPollingAsync(saved, Bucket, new LambdaAsyncObserver<ICommit>((commit, _) =>
-				{
-					delivered.Add(commit.CheckpointToken);
-					return Task.FromResult(true);
-				}, (error, _) => Task.FromException(error)), cancellation.Token);
+				Assert.That(await Read(safe, saved, useAsync, Bucket), Is.EqualTo(new[] { next }));
 			});
-
-			try
-			{
-				await AssertFenceWait(admin, user, poll);
-				if (cancel)
-					cancellation.Cancel();
-
-				Assert.That(await Task.WhenAny(poll, Task.Delay(TimeSpan.FromSeconds(15))), Is.SameAs(poll),
-					"the poll must finish while the writer still owns the gate");
-				if (cancel)
-					await Assert.CatchAsync<OperationCanceledException>(async () => await poll);
-				else
-					Assert.That((await Assert.ThrowsAsync<StorageException>(async () => await poll))!.InnerException,
-						Is.TypeOf<OracleException>().With.Property(nameof(OracleException.Number)).EqualTo(1013));
-				Assert.That(delivered, Is.Empty);
-			}
-			finally
-			{
-				transaction.Rollback();
-				Assert.That(await Task.WhenAny(poll, Task.Delay(TimeSpan.FromSeconds(15))), Is.SameAs(poll),
-					"the poll must finish after independent writer cleanup");
-				try { await poll; }
-				catch (StorageException) { }
-				catch (OperationCanceledException) { }
-			}
-
-			Assert.That(await Read(safe, saved, useAsync, Bucket), Is.EqualTo(new[] { next }));
-		});
+		}
+		finally
+		{
+			OracleConfiguration.DisableOOB = previous;
+		}
+	}
 
 	[Test]
 	public async Task Autocommit_writer_waits_before_allocating_and_returns_a_bigint_checkpoint()
