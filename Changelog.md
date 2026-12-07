@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Updated Microsoft.Data.SqlClient to 8.0.0
+- Use Microsoft.Data.SqlClient 8.0.0 for .NET 10 and 7.1.2 for the other targets. The NuGet dependency ranges match the versions used to build the provider.
 
 - Add opt-in safe checkpoint polling on Oracle XE using a transaction-owned table gate and an ordered sequence. The reader lock wait is enforced by Oracle and defaults to five seconds; a timeout delivers no commits. See [Safe checkpoint polling on Oracle](docs/Oracle-Safe-Checkpoint-Polling.md) for configuration, recovery, and existing-store rollout.
 
@@ -19,6 +19,8 @@
 - Add an opt-in SQL Server and Azure SQL mitigation for commit readers under `READ_COMMITTED_SNAPSHOT`. Choose `WithDialect(new MsSqlDialect(useReadCommittedLockForCommitReads: true))` to request locking for open-ended and bounded checkpoint reads, date-based reads, and stream revision reads. These reads can wait for an uncommitted insert; this does not guarantee checkpoint publication order. Default behavior, write and snapshot queries, and the schema are unchanged. [#31](https://github.com/NEventStore/NEventStore.Persistence.SQL/issues/31)
 
 ### Breaking Changes
+
+- **SQL Server on .NET 10:** the package now requires Microsoft.Data.SqlClient 8.x. Review [SqlClient 8.0 breaking changes](https://learn.microsoft.com/en-us/sql/connect/ado-net/microsoft-data-sql-client-release-notes#80-sts), particularly failover and connection-pool timeout defaults. .NET 8 and 9 stay on compatible SqlClient 7.x.
 
 - **Derived SQL dialects and checkpoint overrides (#63).** Keyset paging is now the default for subclasses of built-in SQL dialects that use the built-in statement executor. It **does not call** the old virtual checkpoint SQL properties, so filters, joins, or hints in those overrides will no longer be applied even though the subclass still compiles.
   - Move the customization to `GetCheckpointKeysetQuery(bool scoped, bool bounded, int pageSize)` to use keyset paging, or return `null` for the affected shapes to keep the previous SQL and offset paging.
