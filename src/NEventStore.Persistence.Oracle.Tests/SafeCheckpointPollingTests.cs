@@ -96,7 +96,7 @@ public sealed class SafeCheckpointPollingTests
 			using var transaction = blocker.BeginTransaction();
 			await Scalar(blocker, "LOCK TABLE NEventStoreCheckpointGate IN SHARE MODE", transaction);
 			long next = await Write(writer, "next", useAsync);
-			TestContext.WriteLine($"Oracle {blocker.ServerVersion}; ODP.NET {typeof(OracleConnection).Assembly.GetName().Version}");
+			NUnit.Framework.TestContext.WriteLine($"Oracle {blocker.ServerVersion}; ODP.NET {typeof(OracleConnection).Assembly.GetName().Version}");
 
 			using var reader = Open(settings, new DerivedDialect(), commandTimeout: cancel ? 0 : 5);
 			using var cancellation = new CancellationTokenSource();
