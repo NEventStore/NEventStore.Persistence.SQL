@@ -33,9 +33,9 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 
 		/// <summary>Waits for participating writers and binds the maximum in the same fence batch.</summary>
 		/// <remarks>The engine commits the local fence transaction before readers page or invoke handlers.</remarks>
-		internal const string ReadCheckpointCeiling = """
+		private const string ReadCheckpointCeilingTemplate = """
 			BEGIN
-			  LOCK TABLE NEventStoreCheckpointGate IN EXCLUSIVE MODE;
+			  LOCK TABLE NEventStoreCheckpointGate IN EXCLUSIVE MODE{wait};
 			  SELECT CASE WHEN SYS_CONTEXT('USERENV','CURRENT_SCHEMA')=USER
 				AND EXISTS (SELECT 1 FROM USER_SEQUENCES WHERE SEQUENCE_NAME='COMMIT_CHECKPOINTNUMBER'
 					AND ORDER_FLAG='Y' AND INCREMENT_BY=1 AND CYCLE_FLAG='N'
@@ -54,10 +54,10 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 			END;
 			""";
 
-		/// <summary>Recognizes the provider-owned PL/SQL batches with a checkpoint output parameter.</summary>
-		/// <param name="statement">The original batch passed from the engine or dialect.</param>
-		/// <returns>Whether the batch returns its scalar through an output parameter.</returns>
-		internal static bool ReturnsCheckpoint(string statement) =>
-			ReferenceEquals(statement, PersistCommit) || ReferenceEquals(statement, ReadCheckpointCeiling);
+		/// <summary>Builds the read fence with a server-side deadline independent of driver cancellation.</summary>
+		/// <param name="seconds">The number of seconds Oracle should wait to acquire the exclusive lock.</param>
+		/// <returns>The read fence batch, cached by the requesting dialect.</returns>
+		internal static string BuildReadCheckpointCeiling(int seconds) =>
+			ReadCheckpointCeilingTemplate.Replace("{wait}", " WAIT " + seconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
 	}
 }

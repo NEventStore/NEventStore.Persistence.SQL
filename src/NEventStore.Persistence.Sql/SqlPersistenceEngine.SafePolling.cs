@@ -19,7 +19,7 @@ namespace NEventStore.Persistence.Sql
 			PostgreSqlDialect { SupportsSafeCheckpointPolling: true } or
 				PostgreNpgsql6Dialect { SupportsSafeCheckpointPolling: true } => PostgreSqlCheckpointProtocol.ReadCheckpointCeiling,
 			MySqlDialect { SupportsSafeCheckpointPolling: true } => MySqlCheckpointProtocol.ReadCheckpointCeiling,
-			OracleNativeDialect { SupportsSafeCheckpointPolling: true } => OracleCheckpointProtocol.ReadCheckpointCeiling,
+			OracleNativeDialect { SupportsSafeCheckpointPolling: true } oracle => oracle.ReadCheckpointCeiling,
 			_ => null
 		};
 
