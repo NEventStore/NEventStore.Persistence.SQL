@@ -51,6 +51,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NEventStore.Serialization.B
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NEventStore.Persistence.Oracle.Core.Tests", "NEventStore.Persistence.Oracle.Tests\NEventStore.Persistence.Oracle.Core.Tests.csproj", "{E9B5C2A0-F241-C417-EFE2-69CC4C1CBB19}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NEventStore.PollingClient", "..\dependencies\NEventStore\src\NEventStore.PollingClient\NEventStore.PollingClient.csproj", "{20F7187E-E28A-B444-BE61-F1ED8AEC9B39}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -97,6 +99,10 @@ Global
 		{E9B5C2A0-F241-C417-EFE2-69CC4C1CBB19}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{E9B5C2A0-F241-C417-EFE2-69CC4C1CBB19}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{E9B5C2A0-F241-C417-EFE2-69CC4C1CBB19}.Release|Any CPU.Build.0 = Release|Any CPU
+		{20F7187E-E28A-B444-BE61-F1ED8AEC9B39}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{20F7187E-E28A-B444-BE61-F1ED8AEC9B39}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{20F7187E-E28A-B444-BE61-F1ED8AEC9B39}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{20F7187E-E28A-B444-BE61-F1ED8AEC9B39}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -106,6 +112,7 @@ Global
 		{8F9CC671-02C9-4C91-889A-6C3D9FB5905D} = {7B0D03A4-5CB2-4674-AE01-F33F321B6FA4}
 		{C68C813A-B71E-4F21-8CE8-31220D2B3E10} = {A05F912F-86CC-4106-BEB4-B1856BCA6739}
 		{F61C5A0D-19AA-A699-E2E6-6707B9455C12} = {7B0D03A4-5CB2-4674-AE01-F33F321B6FA4}
+		{20F7187E-E28A-B444-BE61-F1ED8AEC9B39} = {7B0D03A4-5CB2-4674-AE01-F33F321B6FA4}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {B46B87FE-AC30-4F44-A951-896E9276AB28}
