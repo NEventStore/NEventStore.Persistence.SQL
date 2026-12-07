@@ -32,10 +32,11 @@ namespace NEventStore.Persistence.Sql.SqlDialects
 			.Replace("INTO checkPointNumber;", "INTO :SafeCheckpointNumber;");
 
 		/// <summary>Waits for participating writers and binds the maximum in the same fence batch.</summary>
-		/// <remarks>The engine commits the local fence transaction before readers page or invoke handlers.</remarks>
+		/// <remarks>The server deadline bounds acquisition when client cancellation cannot interrupt Oracle.
+		/// The engine commits the local fence transaction before paging or invoking handlers.</remarks>
 		internal const string ReadCheckpointCeiling = """
 			BEGIN
-			  LOCK TABLE NEventStoreCheckpointGate IN EXCLUSIVE MODE;
+			  LOCK TABLE NEventStoreCheckpointGate IN EXCLUSIVE MODE WAIT 5;
 			  SELECT CASE WHEN SYS_CONTEXT('USERENV','CURRENT_SCHEMA')=USER
 				AND EXISTS (SELECT 1 FROM USER_SEQUENCES WHERE SEQUENCE_NAME='COMMIT_CHECKPOINTNUMBER'
 					AND ORDER_FLAG='Y' AND INCREMENT_BY=1 AND CYCLE_FLAG='N'

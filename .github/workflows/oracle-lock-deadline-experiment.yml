@@ -1,0 +1,48 @@
+name: Oracle lock deadline experiment
+
+on:
+  push:
+    branches: [experiment/72-oracle-lock-deadline]
+
+permissions:
+  contents: read
+
+jobs:
+  oracle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        tfm: [net8.0, net9.0, net10.0]
+    services:
+      oracle:
+        image: gvenzl/oracle-xe:21.3.0
+        env:
+          ORACLE_ALLOW_REMOTE: true
+          ORACLE_PASSWORD: Password12!
+        options: >-
+          --health-cmd healthcheck.sh
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 30
+        ports:
+          - 1521:1521
+    env:
+      NEventStore.Oracle: Data Source=localhost:1521/XE;User Id=system;Password=Password12!;Persist Security Info=True;
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+            10.0.x
+      - name: Test server deadline and release-before-deadline controls
+        run: >-
+          dotnet test ./src/NEventStore.Persistence.Oracle.Tests/NEventStore.Persistence.Oracle.Core.Tests.csproj
+          -c Release -f ${{ matrix.tfm }}
+          --filter 'FullyQualifiedName~A_server_lock_deadline|FullyQualifiedName~Waits_for_earlier_ambient_writer|FullyQualifiedName~Autocommit_writer_waits_before_allocating|FullyQualifiedName~Bucket_poller_resumes'
+          --logger 'console;verbosity=detailed'

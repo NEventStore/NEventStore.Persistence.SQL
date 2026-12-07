@@ -160,6 +160,71 @@ public sealed class SafeCheckpointPollingTests
 			Assert.That(await Read(safe, saved, useAsync, Bucket), Is.EqualTo(new[] { next }));
 		});
 
+	[TestCase(false)]
+	[TestCase(true)]
+	public Task A_server_lock_deadline_preserves_the_saved_checkpoint(bool useAsync) =>
+		WithUser(async (settings, admin, user) =>
+		{
+			using var writer = Open(settings, new DerivedDialect());
+			writer.Initialize();
+			long saved = await Write(writer, "saved", useAsync);
+
+			using var blocker = new OracleConnection(settings);
+			await blocker.OpenAsync();
+			await Scalar(blocker, "ALTER SEQUENCE Commit_CheckpointNumber RESTART START WITH 3000000000 NOCACHE");
+			using var transaction = blocker.BeginTransaction();
+			await Scalar(blocker, "LOCK TABLE NEventStoreCheckpointGate IN SHARE MODE", transaction);
+			long next = await Write(writer, "next", useAsync);
+			NUnit.Framework.TestContext.WriteLine($"Oracle {blocker.ServerVersion}; ODP.NET {typeof(OracleConnection).Assembly.GetName().Version}; in-band breaks: {OracleConfiguration.DisableOOB}");
+
+			Assert.That(next, Is.EqualTo(3000000000L));
+			using var reader = Open(settings, new DerivedDialect(), commandTimeout: 0);
+			var elapsed = System.Diagnostics.Stopwatch.StartNew();
+			var delivered = new List<long>();
+			var safe = (ISafeCheckpointPolling)reader;
+			var poll = Task.Run(async () =>
+			{
+				if (!useAsync)
+				{
+					foreach (var commit in safe.ReadForPolling(saved, Bucket))
+						delivered.Add(commit.CheckpointToken);
+					return;
+				}
+
+				await safe.ReadForPollingAsync(saved, Bucket, new LambdaAsyncObserver<ICommit>((commit, _) =>
+				{
+					delivered.Add(commit.CheckpointToken);
+					return Task.FromResult(true);
+				}, (error, _) => Task.FromException(error)), CancellationToken.None);
+			});
+
+			try
+			{
+				await AssertFenceWait(admin, user, poll);
+				Assert.That(await Task.WhenAny(poll, Task.Delay(TimeSpan.FromSeconds(15))), Is.SameAs(poll),
+					"Oracle must return while the writer still owns the gate");
+				var error = await Assert.ThrowsAsync<StorageException>(async () => await poll);
+				Assert.That(error!.InnerException, Is.TypeOf<OracleException>());
+				var oracle = (OracleException)error.InnerException!;
+				var codes = oracle.Errors.Cast<OracleError>().Select(e => e.Number).Concat(new[] { oracle.Number }).Distinct().ToArray();
+				NUnit.Framework.TestContext.WriteLine($"Server returned ORA codes {string.Join(", ", codes)} after {elapsed.Elapsed}; {oracle.Message}");
+				Assert.That(codes.Any(code => code is 54 or 30006), Is.True, "expected a server lock timeout");
+				Assert.That(codes, Does.Not.Contain(1013), "not a client cancellation");
+				Assert.That(delivered, Is.Empty);
+			}
+			finally
+			{
+				transaction.Rollback();
+				Assert.That(await Task.WhenAny(poll, Task.Delay(TimeSpan.FromSeconds(15))), Is.SameAs(poll),
+					"the poll must finish after independent writer cleanup");
+				try { await poll; }
+				catch (StorageException) { }
+			}
+
+			using var restarted = Open(settings, new DerivedDialect(), commandTimeout: 0);
+			Assert.That(await Read((ISafeCheckpointPolling)restarted, saved, useAsync, Bucket), Is.EqualTo(new[] { next }));
+		});
+
 	[Test]
 	public async Task Autocommit_writer_waits_before_allocating_and_returns_a_bigint_checkpoint()
 	{
