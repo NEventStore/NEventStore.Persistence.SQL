@@ -1,6 +1,7 @@
 #if NUNIT
 using System.Transactions;
 using NEventStore.Persistence.AcceptanceTests;
+using NEventStore.PollingClient;
 using NEventStore.Persistence.Sql;
 using NEventStore.Persistence.Sql.Tests;
 using NEventStore.Persistence.Sql.SqlDialects;
@@ -224,6 +225,89 @@ public sealed class SafeCheckpointPollingTests
 			using var restarted = Open(settings, new DerivedDialect(), commandTimeout: 0);
 			Assert.That(await Read((ISafeCheckpointPolling)restarted, saved, useAsync, Bucket), Is.EqualTo(new[] { next }));
 		});
+
+	[TestCase(false)]
+	[TestCase(true)]
+	public Task Public_pollers_recover_from_a_server_lock_timeout_without_losing_the_checkpoint(bool useAsync) =>
+		WithUser(async (settings, admin, user) =>
+		{
+			using var writer = Open(settings, new DerivedDialect());
+			writer.Initialize();
+			long saved = await Write(writer, "saved", useAsync);
+
+			using var blocker = new OracleConnection(settings);
+			await blocker.OpenAsync();
+			using var transaction = blocker.BeginTransaction();
+			await Scalar(blocker, "LOCK TABLE NEventStoreCheckpointGate IN SHARE MODE", transaction);
+			long next = await Write(writer, "next", useAsync);
+
+			using var store = new OptimisticEventStore(Open(settings, new DerivedDialect(), commandTimeout: 0), [], []);
+			var received = new TaskCompletionSource<(long Checkpoint, Thread? Worker)>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+			async Task AssertDeadline(Func<string?> lastError)
+			{
+				await AssertFenceWait(admin, user, received.Task);
+				var until = DateTime.UtcNow.AddSeconds(15);
+				string? error;
+				while ((error = lastError()) is null && !received.Task.IsCompleted && DateTime.UtcNow < until)
+					await Task.Delay(25);
+				Assert.That(error, Does.Contain("ORA-00054"), "the public poller must report the timeout before release");
+				Assert.That(received.Task.IsCompleted, Is.False, "no commit may reach the consumer on timeout");
+			}
+
+			AsyncPollingClient NewAsyncClient() => new(store.Advanced, new LambdaAsyncObserver<ICommit>((commit, _) =>
+			{
+				received.TrySetResult((commit.CheckpointToken, null));
+				return Task.FromResult(false);
+			}, (error, _) =>
+			{
+				received.TrySetException(error);
+				return Task.CompletedTask;
+			}));
+
+			if (useAsync)
+			{
+				await using var client = NewAsyncClient();
+				try
+				{
+					client.Start(Bucket, saved, requireSafePolling: true);
+					await AssertDeadline(() => client.LastPollingError);
+					await client.StopAsync();
+				}
+				finally { transaction.Rollback(); }
+
+				await using var restarted = NewAsyncClient();
+				restarted.Start(Bucket, saved, requireSafePolling: true);
+				Assert.That((await AwaitCommit(received.Task)).Checkpoint, Is.EqualTo(next));
+				return;
+			}
+
+			using var sync = new PollingClient2(store.Advanced, commit =>
+			{
+				var thread = Thread.CurrentThread;
+				received.TrySetResult((commit.CheckpointToken, thread.IsThreadPoolThread ? null : thread));
+				return PollingClient2.HandlingResult.Stop;
+			});
+			try
+			{
+				sync.StartFromBucket(Bucket, saved, requireSafePolling: true);
+				sync.PollNow();
+				await AssertDeadline(() => sync.LastPollingError);
+			}
+			finally { transaction.Rollback(); }
+
+			var result = await AwaitCommit(received.Task);
+			if (result.Worker is { } worker)
+				Assert.That(worker.Join(TimeSpan.FromSeconds(10)), Is.True, "wait for the sync reader to close");
+			Assert.That(result.Checkpoint, Is.EqualTo(next), "the same sync client retries from its saved position");
+		});
+
+	private static async Task<T> AwaitCommit<T>(Task<T> received)
+	{
+		Assert.That(await Task.WhenAny(received, Task.Delay(TimeSpan.FromSeconds(15))), Is.SameAs(received),
+			"the next commit must be delivered after releasing the writer");
+		return await received;
+	}
 
 	[Test]
 	public async Task Autocommit_writer_waits_before_allocating_and_returns_a_bigint_checkpoint()
