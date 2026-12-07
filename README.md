@@ -16,6 +16,22 @@ NEventStore.Persistence.Sql currently supports:
 - PostgreSQL
 - Oracle
 
+## Install the consumer skill
+
+`neventstore-persistence-sql` installs agent instructions for configuring SQL persistence, checkpoint polling, and upgrading existing stores. Install the NuGet packages separately in your .NET project.
+
+Latest stable from `master` once it contains the skill:
+
+```sh
+npx skills add "NEventStore/NEventStore.Persistence.SQL#master" --skill "neventstore-persistence-sql"
+```
+
+Reproducible install for `NEventStore.Persistence.Sql` 11.0.0 once the matching tag is published:
+
+```sh
+npx skills add "NEventStore/NEventStore.Persistence.SQL#11.0.0" --skill "neventstore-persistence-sql"
+```
+
 Build Status
 ===
 
