@@ -2,7 +2,11 @@
 
 ## Unreleased
 
+## 11.0.0
+
 - Use Microsoft.Data.SqlClient 8.0.0 for .NET 10 and 7.1.2 for the other targets. The NuGet dependency ranges match the versions used to build the provider.
+
+- Add the [SQL consumer skill](README.md#install-the-consumer-skill) with configuration, safe polling, and upgrade guidance.
 
 - Add opt-in safe checkpoint polling on Oracle XE using a transaction-owned table gate and an ordered sequence. The reader lock wait is enforced by Oracle and defaults to five seconds; a timeout delivers no commits. See [Safe checkpoint polling on Oracle](docs/Oracle-Safe-Checkpoint-Polling.md) for configuration, recovery, and existing-store rollout.
 
@@ -20,7 +24,9 @@
 
 ### Breaking Changes
 
-- **SQL Server on .NET 10:** the package now requires Microsoft.Data.SqlClient 8.x. Review [SqlClient 8.0 breaking changes](https://learn.microsoft.com/en-us/sql/connect/ado-net/microsoft-data-sql-client-release-notes#80-sts), particularly failover and connection-pool timeout defaults. .NET 8 and 9 stay on compatible SqlClient 7.x.
+- **NEventStore dependency.** The minimum core version is now 10.3.0. Use the matching `NEventStore.PollingClient` 10.3.0 when opting into safe polling. See the [package upgrade guidance](skills/neventstore-persistence-sql/references/upgrade.md#package-versions).
+
+- **SQL Server on .NET 10:** the package now requires Microsoft.Data.SqlClient 8.x. Review [SqlClient release notes](https://learn.microsoft.com/en-us/sql/connect/ado-net/microsoft-data-sql-client-release-notes), particularly failover and connection-pool timeout defaults. .NET 8 and 9 stay on compatible SqlClient 7.x. If you set `HostNameInCertificate`, check the stricter validation in both driver lines. See the [package upgrade guidance](skills/neventstore-persistence-sql/references/upgrade.md#package-versions).
 
 - **Derived SQL dialects and checkpoint overrides (#63).** Keyset paging is now the default for subclasses of built-in SQL dialects that use the built-in statement executor. It **does not call** the old virtual checkpoint SQL properties, so filters, joins, or hints in those overrides will no longer be applied even though the subclass still compiles.
   - Move the customization to `GetCheckpointKeysetQuery(bool scoped, bool bounded, int pageSize)` to use keyset paging, or return `null` for the affected shapes to keep the previous SQL and offset paging.
