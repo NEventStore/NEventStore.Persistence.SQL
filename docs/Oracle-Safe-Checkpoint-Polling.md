@@ -31,6 +31,24 @@ the same PL/SQL block. The provider commits that short transaction **before**
 opening pages or invoking handlers. Pages use the fixed bounded checkpoint
 seek `(savedCheckpoint, ceiling]`. Rollbacks leave legal gaps.
 
+The time waiting to acquire the lock is not part of that short transaction
+window. Oracle's default ODP.NET command timeout is zero, so an open writer can
+make the poll wait indefinitely. Set a positive command timeout if that is
+not acceptable. The SQL wireup's `WithCommandTimeout(seconds)` sets a
+process-wide adapter override. To limit only polling connections instead,
+set `OracleConnection.CommandTimeout` in the poller's connection factory
+and do not also set the adapter-wide override. The driver starts cancellation
+when the timeout expires; this is not a precise elapsed deadline. The
+connection setting applies to all commands created on those connections,
+not just the gate acquisition. With [Oracle 26ai database pipelining](https://docs.oracle.com/en/database/oracle/oracle-database/26/odpnt/featAsyncPipelining.html)
+enabled, ODP.NET does not support async command timeout or cancellation.
+Keep pipelining disabled on polling connections if you rely on either.
+
+A failed fence delivers no commits. After a timeout, retry from the last
+durably handled checkpoint; a background async poller that exits on the error
+needs to be restarted by its owner. Keep writes short. Synchronous
+`PollingClient2.Stop()` does not cancel an in-flight Oracle command.
+
 ## Sequence and deployment requirements
 
 - Use the owning schema and unmodified provider-created `Commits` table and

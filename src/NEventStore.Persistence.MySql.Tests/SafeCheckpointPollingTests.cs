@@ -83,6 +83,43 @@ public sealed class SafeCheckpointPollingTests
 		});
 	}
 
+	[TestCase(false)]
+	[TestCase(true)]
+	public Task Safe_polling_requires_an_additional_privilege_only_on_the_gate(bool useAsync) =>
+		WithDatabase(async settings =>
+		{
+			using var writer = Open(settings, new DerivedDialect());
+			writer.Initialize();
+			long saved = await Write(writer, "saved", useAsync);
+			long next = await Write(writer, "next", useAsync);
+
+			var readerSettings = new MySqlConnectionStringBuilder(settings);
+			string schema = readerSettings.Database;
+			string user = "nes_poll_" + Guid.NewGuid().ToString("N").Substring(0, 12);
+			string account = $"'{user}'@'%'";
+			string password = "NesPoll9_" + Guid.NewGuid().ToString("N");
+			using var admin = new MySqlConnection(settings);
+			await admin.OpenAsync();
+			await Scalar(admin, $"CREATE USER {account} IDENTIFIED BY '{password}'");
+			try
+			{
+				await Scalar(admin, $"GRANT SELECT ON `{schema}`.`Commits` TO {account}");
+				await Scalar(admin, $"GRANT SELECT ON `{schema}`.`NEventStoreCheckpointGate` TO {account}");
+				readerSettings.UserID = user;
+				readerSettings.Password = password;
+				using var reader = Open(readerSettings.ConnectionString, new DerivedDialect());
+				Assert.That(reader.GetFrom(saved).Select(c => c.CheckpointToken), Is.EqualTo(new[] { next }));
+				var safe = (ISafeCheckpointPolling)reader;
+				var error = await Assert.ThrowsAsync<StorageException>(() => Read(safe, saved, useAsync, Bucket));
+				Assert.That(error!.InnerException, Is.TypeOf<MySqlException>());
+				Assert.That(error.InnerException!.Message, Does.Contain("denied").IgnoreCase);
+
+				await Scalar(admin, $"GRANT UPDATE ON `{schema}`.`NEventStoreCheckpointGate` TO {account}");
+				Assert.That(await Read(safe, saved, useAsync, Bucket), Is.EqualTo(new[] { next }));
+			}
+			finally { await Scalar(admin, $"DROP USER {account}"); }
+		});
+
 	[Test]
 	public async Task Autocommit_writer_waits_before_allocating_and_returns_a_bigint_checkpoint()
 	{
